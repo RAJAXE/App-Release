@@ -1,0 +1,4 @@
+node_modules/
+data/auth.json
+data/broker_settings.json
+data/paper_trades.json

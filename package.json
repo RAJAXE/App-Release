@@ -1,0 +1,16 @@
+{
+  "name": "nifty-option-chain",
+  "version": "1.0.0",
+  "description": "Nifty option chain website: EOD + live data, option triangles, strategy payoff and paper-trade ledger",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "nunjucks": "^3.2.4"
+  }
+}

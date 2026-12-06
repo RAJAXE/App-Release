@@ -1,0 +1,76 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Broker Settings</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+ body{font-family:Arial,Helvetica,sans-serif;margin:0;background:#f4f6f9;color:#222}
+ header{background:#1f3c88;color:#fff;padding:12px 20px;display:flex;gap:16px;align-items:center}
+ header a{color:#fff}
+ .wrap{max-width:640px;margin:20px auto;padding:0 16px}
+ .box{background:#fff;border:1px solid #dde2ea;border-radius:8px;padding:16px;margin-bottom:14px}
+ label{display:block;font-size:13px;color:#444;margin:10px 0 4px}
+ input,select{width:100%;padding:8px;font-size:14px;border:1px solid #ccc;border-radius:4px;box-sizing:border-box}
+ button,.btn{display:inline-block;margin-top:14px;padding:9px 16px;border:none;border-radius:4px;background:#f7a400;color:#fff;font-weight:bold;cursor:pointer;text-decoration:none;font-size:14px}
+ .btn.blue{background:#1f3c88}
+ .msg{background:#e8f7ee;border:1px solid #9bd3ae;padding:8px 12px;border-radius:4px;margin-bottom:12px}
+ .warn{background:#fff3cd;border:1px solid #e8d28a;padding:8px 12px;border-radius:4px;font-size:13px}
+ .note{font-size:12px;color:#555;margin-top:8px}
+ .fs{display:none}
+</style></head><body>
+<header><b>Broker Settings</b><a href="/">&larr; Back to option chain</a><a href="/logout" style="margin-left:auto">Log out</a></header>
+<div class="wrap">
+ {% if msg %}<div class="msg">{{msg}}</div>{% endif %}
+ <div class="box">
+  <label>Broker to use for data</label>
+  <select id="broker">
+   {% for code, b in brokers %}{% set name = b[0] %}{% set ready = b[1] %}
+    <option value="{{code}}" {% if code==current %}selected{% endif %}>{{name}}{% if not ready %}  (not connected yet){% endif %}</option>
+   {% endfor %}
+  </select>
+
+  {% for code, b in brokers %}{% set name = b[0] %}{% set ready = b[1] %}
+  <div class="fs" id="fs_{{code}}">
+   {% for k,label,secret in fields[code] %}
+    <label>{{label}}</label>
+    <input data-k="{{k}}" type="{{'password' if secret else 'text'}}" value="{{saved[code][k]}}" autocomplete="off">
+   {% endfor %}
+   {% if code=='zerodha' %}
+     <div class="note">Redirect URL in your Kite app must be: <b>{{ base_url }}/zerodha/callback</b><br>
+     Today's login: <b>{{ 'done' if status.zerodha==today else 'NOT done' }}</b> (Zerodha logins expire every day)</div>
+     <a class="btn blue" href="/zerodha/login">Login with Zerodha</a>
+   {% elif code=='upstox' %}
+     <div class="note">Redirect URL in your Upstox app must be: <b>{{ base_url }}/upstox/callback</b><br>
+     Today's login: <b>{{ 'done' if status.upstox==today else 'NOT done' }}</b> (Upstox logins expire every night)</div>
+     <a class="btn blue" href="/upstox/login">Login with Upstox</a>
+   {% elif not ready %}
+     <div class="warn">The {{name}} data connection is not built yet. You can save your details now; the page
+     will keep showing saved / demo data for this broker.</div>
+   {% endif %}
+  </div>
+  {% endfor %}
+
+  <button onclick="save()">Save</button>
+  <button class="btn blue" onclick="test()">Test connection</button>
+  <div id="out" class="note"></div>
+ </div>
+ <div class="note">Your details are saved on your own server, in the <b>data</b> folder (broker_settings.json), and this
+ website is protected by your login password. Never share the data folder: anyone with it can read your account data.</div>
+</div>
+<script>
+const sel = document.getElementById("broker");
+function show(){ document.querySelectorAll(".fs").forEach(e=>e.style.display="none");
+                 document.getElementById("fs_"+sel.value).style.display="block"; }
+sel.onchange = show; show();
+async function save(){
+  const fields = {};
+  document.querySelectorAll("#fs_"+sel.value+" input").forEach(i=>fields[i.dataset.k]=i.value);
+  const r = await fetch("/api/settings",{method:"POST",headers:{"Content-Type":"application/json"},
+                         body:JSON.stringify({broker:sel.value, fields})});
+  const d = await r.json();
+  document.getElementById("out").textContent = d.error ? d.error :
+     ("Saved. " + (d.demo ? "Not connected yet - finish the details / daily login." : "Ready to fetch live data."));
+}
+async function test(){
+  document.getElementById("out").textContent = "Testing...";
+  const d = await (await fetch("/api/test")).json();
+  document.getElementById("out").textContent = d.msg;
+}
+</script></body></html>

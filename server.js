@@ -1,0 +1,787 @@
+// =====================================================================
+//  NIFTY OPTION CHAIN WEB APP  -  Node.js version (for Hostinger)
+// =====================================================================
+//
+//  WHAT IT IS
+//  ----------
+//  The same website as the Python version, with 4 tabs:
+//    1. End of Day         - frozen NSE official-close data, tables, cards, triangles
+//    2. Live Market        - the same tables with live prices (needs a connected broker)
+//    3. Strategy Payoff    - build option strategies, see the payoff graph, take paper trades
+//    4. Paper Trade Ledger - your paper trades, live P&L, entry / exit reviews
+//  plus a Broker Settings page (Dhan, Zerodha, Upstox; Kotak Neo & Sahi listed, not connected yet)
+//  and a PASSWORD LOGIN, because on the internet anyone could otherwise open it.
+//
+//  RUN ON YOUR OWN COMPUTER (to try it)
+//  ------------------------------------
+//    1. Install Node.js 18 or newer from https://nodejs.org
+//    2. In this folder:   npm install      then   npm start
+//    3. Open  http://localhost:3000
+//
+//  DEPLOY ON HOSTINGER  ->  see README.md (step by step)
+//
+//  SETTINGS YOU CAN CHANGE are in the "YOUR SETTINGS" block just below.
+//  Secrets (password, broker keys) are NOT written in this file:
+//    * the login password is created on the first visit (or set APP_PASSWORD
+//      as an environment variable in Hostinger)
+//    * broker keys are typed on the Broker Settings page and saved in the
+//      data folder on the server
+// =====================================================================
+
+"use strict";
+
+// ---------------------------------------------------------------------
+// YOUR SETTINGS
+// ---------------------------------------------------------------------
+const STRIKES_EACH_SIDE   = 15;   // strikes shown above AND below the current price
+const DEFAULT_PREMIUM     = "ltp";// "ltp" = Close column, "prev" = previous day's close
+const CONTROL_MAX_DIFF    = 30;   // control strike: |CallHigh-PutHigh| and |CallLow-PutLow| <= this
+const TRIANGLE_ROUND_TO   = 0;    // 0 = automatic (strike gap of the index); or a fixed number
+const SYNTHETIC_TOLERANCE = 25;   // synthetic vs real futures: gap below this gets a green tick
+const FREEZE_EOD          = true; // End of Day tab: save once after 3:30 PM, then show that copy
+const AUTO_REFRESH_SECONDS = 30;  // live refresh (don't go below 5: Dhan allows 1 chain call / 3 s)
+
+// Dhan security ID of the CURRENT-MONTH futures (for the Future card).
+// !! Update every month after expiry (search "NIFTY <MONTH> FUT" in Dhan).
+const FUTURES_SECURITY_ID = { NIFTY: 58875 };            // NIFTY Dec-2026 futures
+const FUTURES_EXPIRY      = { NIFTY: "2026-12-29" };
+
+// Index name -> Dhan's ID for that index
+const INDICES = { NIFTY: 13, BANKNIFTY: 25, FINNIFTY: 27, MIDCPNIFTY: 442 };
+const DEFAULT_INDEX = "NIFTY";
+
+// Lot sizes for the Strategy tab  (!! check NSE's current lot sizes)
+const LOT_SIZES = { NIFTY: 65, BANKNIFTY: 30, FINNIFTY: 60, MIDCPNIFTY: 120 };
+// ---------------------------------------------------------------------
+
+
+// --- Libraries ---------------------------------------------------------
+const fs = require("fs");
+const path = require("path");
+const crypto = require("crypto");
+const express = require("express");
+const nunjucks = require("nunjucks");
+
+const PORT = process.env.PORT || 3000;                      // Hostinger gives the port
+const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, "data");
+const SNAPSHOT_FOLDER = path.join(DATA_DIR, "eod_data");    // frozen EOD files
+const SETTINGS_FILE = path.join(DATA_DIR, "broker_settings.json");
+const LEDGER_FILE = path.join(DATA_DIR, "paper_trades.json");
+const AUTH_FILE = path.join(DATA_DIR, "auth.json");
+fs.mkdirSync(SNAPSHOT_FOLDER, { recursive: true });
+
+const DHAN_BASE = "https://api.dhan.co/v2";
+const KITE_BASE = "https://api.kite.trade";
+const UPSTOX_BASE = "https://api.upstox.com/v2";
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const readJSON = (f, dflt) => { try { return JSON.parse(fs.readFileSync(f, "utf8")); } catch { return dflt; } };
+const writeJSON = (f, v) => fs.writeFileSync(f, JSON.stringify(v, null, 1));
+
+
+// =====================================================================
+// INDIAN TIME HELPERS (the server may run in another time zone)
+// =====================================================================
+function istNow() {
+  const d = new Date(Date.now() + 5.5 * 3600 * 1000);       // shift to IST, then read UTC fields
+  const date = d.toISOString().slice(0, 10);
+  const weekday = (d.getUTCDay() + 6) % 7;                   // Monday = 0 ... Sunday = 6
+  const minutes = d.getUTCHours() * 60 + d.getUTCMinutes();
+  const iso = d.toISOString().slice(0, 19);                  // "2026-12-06T14:31:41" (IST)
+  const stamp = `${date} ${d.toISOString().slice(11, 16)} IST`;
+  return { d, date, weekday, minutes, iso, stamp };
+}
+const addDays = (ymd, n) => { const t = new Date(ymd + "T00:00:00Z"); t.setUTCDate(t.getUTCDate() + n); return t.toISOString().slice(0, 10); };
+const weekdayOf = (ymd) => (new Date(ymd + "T00:00:00Z").getUTCDay() + 6) % 7;
+
+/** The most recent day whose market has fully closed (3:30 PM IST). Weekends skipped; holidays unknown. */
+function lastTradingDay(now) {
+  if (now.weekday < 5 && now.minutes >= 15 * 60 + 30) return now.date;
+  let d = addDays(now.date, -1);
+  while (weekdayOf(d) >= 5) d = addDays(d, -1);
+  return d;
+}
+const marketIsOpen = (now) => now.weekday < 5 && now.minutes >= 9 * 60 + 15 && now.minutes < 15 * 60 + 30;
+
+
+// =====================================================================
+// BROKER SETTINGS
+// =====================================================================
+const BROKERS = {            // code -> [name shown on page, data connection built?]
+  dhan:    ["Dhan", true],
+  zerodha: ["Zerodha (Kite Connect)", true],
+  upstox:  ["Upstox", true],
+  kotak:   ["Kotak Neo", false],
+  sahi:    ["Sahi", false],
+};
+const BROKER_FIELDS = {      // [field key, label, secret?]
+  dhan:    [["client_id", "Client ID", false], ["access_token", "Access Token", true]],
+  zerodha: [["api_key", "API Key", false], ["api_secret", "API Secret", true]],
+  upstox:  [["api_key", "API Key", false], ["api_secret", "API Secret", true]],
+  kotak:   [["consumer_key", "Consumer Key", false], ["consumer_secret", "Consumer Secret", true],
+            ["mobile", "Mobile number (+91...)", false], ["ucc", "Client code (UCC)", false], ["mpin", "MPIN", true]],
+  sahi:    [["api_key", "API Key", false], ["api_secret", "API Secret", true]],
+};
+let SETTINGS = readJSON(SETTINGS_FILE, { broker: "dhan" });
+
+const BROKER = () => SETTINGS.broker || "dhan";
+/** true when no usable broker connection -> show saved / demo data */
+function isDemo() {
+  const b = BROKER(), s = SETTINGS[b] || {};
+  if (b === "dhan") return !(s.client_id && s.access_token);
+  if (b === "zerodha" || b === "upstox") return !(s.api_key && s.access_token && s.token_date === istNow().date);
+  return true;                                                // Kotak / Sahi: not built yet
+}
+const saveSettings = () => writeJSON(SETTINGS_FILE, SETTINGS);
+
+
+// =====================================================================
+// DHAN
+// =====================================================================
+async function dhanPost(p, body) {
+  const s = SETTINGS.dhan || {};
+  const r = await fetch(DHAN_BASE + p, {
+    method: "POST",
+    headers: { "access-token": s.access_token || "", "client-id": s.client_id || "",
+               "Content-Type": "application/json", Accept: "application/json" },
+    body: JSON.stringify(body), signal: AbortSignal.timeout(15000),
+  });
+  const text = await r.text();
+  if (r.status !== 200) throw new Error(`Dhan said ${r.status}: ${text.slice(0, 300)}`);
+  return JSON.parse(text);
+}
+
+/** Today's high / low / previous close for many contracts at once. */
+async function dhanHighLow(ids) {
+  if (!ids.length) return {};
+  const data = await dhanPost("/marketfeed/ohlc", { NSE_FNO: ids.map(Number) });
+  const out = {};
+  for (const [sid, info] of Object.entries((data.data || {}).NSE_FNO || {})) {
+    const o = info.ohlc || {};
+    out[String(sid)] = { high: o.high, low: o.low, ltp: info.last_price, prev_close: o.close };
+  }
+  return out;
+}
+
+/** NSE OFFICIAL daily candle (close = exchange official close, same as TradingView). */
+async function dhanOfficialEod(securityId, instrument, day) {
+  try {
+    const r = await dhanPost("/charts/historical", {
+      securityId: String(securityId), exchangeSegment: "NSE_FNO", instrument, expiryCode: 0, oi: false,
+      fromDate: day, toDate: addDays(day, 1) });
+    if (r.close && r.close.length) return { high: r.high.at(-1), low: r.low.at(-1), close: r.close.at(-1) };
+  } catch (e) { console.log("Official close not available for", securityId, ":", e.message); }
+  return {};
+}
+
+function pickNear(strikes, spot) {
+  strikes = [...strikes].sort((a, b) => a - b);
+  if (!strikes.length) return [];
+  let i = 0;
+  strikes.forEach((k, j) => { if (Math.abs(k - spot) < Math.abs(strikes[i] - spot)) i = j; });
+  return strikes.slice(Math.max(0, i - STRIKES_EACH_SIDE), i + STRIKES_EACH_SIDE + 1);
+}
+
+async function dhanChain(index, expiry, officialDate) {
+  const data = (await dhanPost("/optionchain", { UnderlyingScrip: INDICES[index], UnderlyingSeg: "IDX_I", Expiry: expiry })).data;
+  const spot = data.last_price || 0, raw = data.oc || {};
+  const keyOf = {}; Object.keys(raw).forEach((k) => (keyOf[parseFloat(k)] = k));
+  const strikes = pickNear(Object.keys(keyOf).map(Number), spot);
+
+  const ids = [];
+  strikes.forEach((k) => ["ce", "pe"].forEach((s) => { const id = (raw[keyOf[k]][s] || {}).security_id; if (id) ids.push(String(id)); }));
+  let hl = {};
+  try { hl = await dhanHighLow(ids); } catch (e) { console.log("Could not fetch high/low:", e.message); }
+
+  const side = (opt) => {
+    opt = opt || {}; const x = hl[String(opt.security_id || "")] || {};
+    return { prev_close: x.prev_close ?? opt.previous_close_price, high: x.high, low: x.low, close: opt.last_price };
+  };
+  const rows = strikes.map((k) => ({ strike: k, ce: side(raw[keyOf[k]].ce), pe: side(raw[keyOf[k]].pe) }));
+
+  if (officialDate) {                      // switch to NSE official closes (about 4 requests / second)
+    for (let i = 0; i < strikes.length; i++) {
+      for (const s of ["ce", "pe"]) {
+        const id = (raw[keyOf[strikes[i]]][s] || {}).security_id;
+        if (!id) continue;
+        const eod = await dhanOfficialEod(id, "OPTIDX", officialDate);
+        if (eod.close != null) { rows[i][s].ltp = rows[i][s].close; Object.assign(rows[i][s], eod); }
+        await sleep(250);
+      }
+    }
+  }
+  const out = { spot, rows, close_type: officialDate ? "official" : "ltp" };
+
+  const fid = FUTURES_SECURITY_ID[index];
+  if (fid) {
+    try {
+      const f = await dhanPost("/marketfeed/ohlc", { NSE_FNO: [fid] });
+      const info = ((f.data || {}).NSE_FNO || {})[String(fid)] || {}, fo = info.ohlc || {};
+      Object.assign(out, { future: info.last_price, future_high: fo.high, future_low: fo.low,
+                           future_prev_close: fo.close, future_expiry: FUTURES_EXPIRY[index] });
+      if (officialDate) {
+        const eod = await dhanOfficialEod(fid, "FUTIDX", officialDate);
+        if (eod.close != null) Object.assign(out, { future_ltp: out.future, future: eod.close, future_high: eod.high, future_low: eod.low });
+      }
+    } catch (e) { console.log("Could not fetch futures price:", e.message); }
+  }
+  return out;
+}
+
+
+// =====================================================================
+// ZERODHA (Kite Connect)
+// =====================================================================
+const ZERODHA_INDEX = { NIFTY: "NSE:NIFTY 50", BANKNIFTY: "NSE:NIFTY BANK", FINNIFTY: "NSE:NIFTY FIN SERVICE", MIDCPNIFTY: "NSE:NIFTY MID SELECT" };
+
+async function kiteGet(p, params = [], raw = false) {
+  const z = SETTINGS.zerodha || {};
+  const qs = params.length ? "?" + new URLSearchParams(params).toString() : "";
+  const r = await fetch(KITE_BASE + p + qs, {
+    headers: { "X-Kite-Version": "3", Authorization: `token ${z.api_key}:${z.access_token}` }, signal: AbortSignal.timeout(30000) });
+  const text = await r.text();
+  if (r.status !== 200) throw new Error(`Zerodha said ${r.status}: ${text.slice(0, 300)}`);
+  return raw ? text : JSON.parse(text).data;
+}
+
+function parseCSV(text) {                  // small CSV reader (handles quoted fields)
+  const lines = text.trim().split(/\r?\n/), split = (line) => {
+    const out = []; let cur = "", q = false;
+    for (const ch of line) {
+      if (ch === '"') q = !q; else if (ch === "," && !q) { out.push(cur); cur = ""; } else cur += ch;
+    }
+    out.push(cur); return out;
+  };
+  const head = split(lines[0]);
+  return lines.slice(1).map((l) => { const v = split(l), o = {}; head.forEach((h, i) => (o[h] = v[i])); return o; });
+}
+
+let kiteCache = { date: null, rows: [] };
+async function kiteInstruments() {         // all NFO contracts, downloaded once a day
+  const today = istNow().date;
+  if (kiteCache.date !== today) kiteCache = { date: today, rows: parseCSV(await kiteGet("/instruments/NFO", [], true)) };
+  return kiteCache.rows;
+}
+async function kiteQuote(keys) {
+  const out = {};
+  for (let i = 0; i < keys.length; i += 500) Object.assign(out, await kiteGet("/quote", keys.slice(i, i + 500).map((k) => ["i", k])));
+  return out;
+}
+async function kiteEod(token, day) {
+  try {
+    const c = (await kiteGet(`/instruments/historical/${token}/day`, [["from", `${day} 00:00:00`], ["to", `${day} 23:59:59`]])).candles;
+    if (c && c.length) return { high: c.at(-1)[2], low: c.at(-1)[3], close: c.at(-1)[4] };
+  } catch (e) { console.log("Zerodha daily candle not available:", e.message); }
+  return {};
+}
+async function zerodhaExpiries(index) {
+  const today = istNow().date;
+  return [...new Set((await kiteInstruments()).filter((r) => r.name === index && ["CE", "PE"].includes(r.instrument_type) && r.expiry >= today).map((r) => r.expiry))].sort();
+}
+async function zerodhaChain(index, expiry, officialDate) {
+  const key = ZERODHA_INDEX[index];
+  const spot = (await kiteGet("/quote/ltp", [["i", key]]))[key].last_price;
+  const ins = await kiteInstruments(), by = {};
+  ins.filter((r) => r.name === index && r.expiry === expiry && ["CE", "PE"].includes(r.instrument_type))
+     .forEach((r) => { (by[parseFloat(r.strike)] ||= {})[r.instrument_type] = r; });
+  const strikes = pickNear(Object.keys(by).map(Number), spot);
+  const keys = []; strikes.forEach((k) => ["CE", "PE"].forEach((t) => by[k][t] && keys.push("NFO:" + by[k][t].tradingsymbol)));
+  const q = await kiteQuote(keys);
+
+  const side = async (k, t) => {
+    const r = by[k][t]; if (!r) return {};
+    const d = q["NFO:" + r.tradingsymbol] || {}, o = d.ohlc || {};
+    const res = { prev_close: o.close, high: o.high, low: o.low, close: d.last_price };
+    if (officialDate) {
+      const eod = await kiteEod(r.instrument_token, officialDate);
+      if (eod.close != null) { res.ltp = res.close; Object.assign(res, eod); }
+      await sleep(350);                     // Zerodha: max 3 history calls / second
+    }
+    return res;
+  };
+  const rows = [];
+  for (const k of strikes) rows.push({ strike: k, ce: await side(k, "CE"), pe: await side(k, "PE") });
+  const out = { spot, rows, close_type: officialDate ? "official" : "ltp" };
+
+  const futs = ins.filter((r) => r.name === index && r.instrument_type === "FUT" && r.expiry >= istNow().date).sort((a, b) => a.expiry.localeCompare(b.expiry));
+  if (futs.length) {
+    const f = futs[0], d = (await kiteQuote(["NFO:" + f.tradingsymbol]))["NFO:" + f.tradingsymbol] || {};
+    Object.assign(out, { future: d.last_price, future_expiry: f.expiry });
+    if (officialDate) { const eod = await kiteEod(f.instrument_token, officialDate); if (eod.close != null) Object.assign(out, { future_ltp: out.future, future: eod.close }); }
+  }
+  return out;
+}
+
+
+// =====================================================================
+// UPSTOX
+// =====================================================================
+const UPSTOX_INDEX = { NIFTY: "NSE_INDEX|Nifty 50", BANKNIFTY: "NSE_INDEX|Nifty Bank", FINNIFTY: "NSE_INDEX|Nifty Fin Service", MIDCPNIFTY: "NSE_INDEX|NIFTY MID SELECT" };
+
+async function upstoxGet(p, params = {}) {
+  const u = SETTINGS.upstox || {};
+  const qs = Object.keys(params).length ? "?" + new URLSearchParams(params).toString() : "";
+  const r = await fetch(UPSTOX_BASE + p + qs, { headers: { Accept: "application/json", Authorization: `Bearer ${u.access_token}` }, signal: AbortSignal.timeout(30000) });
+  const text = await r.text();
+  if (r.status !== 200) throw new Error(`Upstox said ${r.status}: ${text.slice(0, 300)}`);
+  return JSON.parse(text).data;
+}
+async function upstoxExpiries(index) {
+  const today = istNow().date;
+  const rows = await upstoxGet("/option/contract", { instrument_key: UPSTOX_INDEX[index] });
+  return [...new Set(rows.filter((r) => (r.expiry || "") >= today).map((r) => r.expiry))].sort();
+}
+async function upstoxEod(key, day) {
+  try {
+    const c = (await upstoxGet(`/historical-candle/${encodeURIComponent(key)}/day/${day}/${day}`)).candles;
+    if (c && c.length) return { high: c[0][2], low: c[0][3], close: c[0][4] };
+  } catch (e) { console.log("Upstox daily candle not available:", e.message); }
+  return {};
+}
+async function upstoxChain(index, expiry, officialDate) {
+  const data = await upstoxGet("/option/chain", { instrument_key: UPSTOX_INDEX[index], expiry_date: expiry });
+  if (!data || !data.length) return { spot: 0, rows: [] };
+  const spot = data[0].underlying_spot_price || 0, by = {};
+  data.forEach((r) => (by[parseFloat(r.strike_price)] = r));
+  const strikes = pickNear(Object.keys(by).map(Number), spot);
+
+  const keys = []; strikes.forEach((k) => ["call_options", "put_options"].forEach((s) => by[k][s] && keys.push(by[k][s].instrument_key)));
+  const ohlc = {};
+  for (let i = 0; i < keys.length; i += 500) {
+    const d = await upstoxGet("/market-quote/ohlc", { instrument_key: keys.slice(i, i + 500).join(","), interval: "1d" });
+    Object.values(d).forEach((v) => (ohlc[v.instrument_token] = v));
+  }
+  const side = async (k, s) => {
+    const o = by[k][s]; if (!o) return {};
+    const md = o.market_data || {}, q = (ohlc[o.instrument_key] || {}).ohlc || {};
+    const res = { prev_close: md.close_price, high: q.high, low: q.low, close: md.ltp };
+    if (officialDate) {
+      const eod = await upstoxEod(o.instrument_key, officialDate);
+      if (eod.close != null) { res.ltp = res.close; Object.assign(res, eod); }
+      await sleep(250);
+    }
+    return res;
+  };
+  const rows = [];
+  for (const k of strikes) rows.push({ strike: k, ce: await side(k, "call_options"), pe: await side(k, "put_options") });
+  return { spot, rows, close_type: officialDate ? "official" : "ltp" };   // (Upstox: futures price not fetched yet)
+}
+
+
+// =====================================================================
+// WHICH DATA TO SHOW: frozen EOD / live / saved / demo
+// =====================================================================
+const snapshotPath = (i, e, d) => path.join(SNAPSHOT_FOLDER, `${i}_${e}_${d}.json`);
+function latestSnapshot(index, expiry) {
+  const files = fs.readdirSync(SNAPSHOT_FOLDER).filter((f) => f.startsWith(`${index}_${expiry}_`)).sort();
+  return files.length ? readJSON(path.join(SNAPSHOT_FOLDER, files.at(-1)), null) : null;
+}
+
+async function getExpiries(index) {
+  if (!isDemo() && BROKER() === "zerodha") return zerodhaExpiries(index);
+  if (!isDemo() && BROKER() === "upstox") return upstoxExpiries(index);
+  if (isDemo()) {
+    const saved = [...new Set(fs.readdirSync(SNAPSHOT_FOLDER).filter((f) => f.startsWith(index + "_")).map((f) => f.split("_")[1]))].sort();
+    if (saved.length) return saved;                       // real saved EOD data
+    const t = istNow().date, first = addDays(t, (1 - weekdayOf(t) + 7) % 7);
+    return [0, 1, 2, 3].map((i) => addDays(first, 7 * i));  // fake: next 4 Tuesdays
+  }
+  return (await dhanPost("/optionchain/expirylist", { UnderlyingScrip: INDICES[index], UnderlyingSeg: "IDX_I" })).data || [];
+}
+
+function liveChain(index, expiry, officialDate = null) {
+  if (BROKER() === "zerodha") return zerodhaChain(index, expiry, officialDate);
+  if (BROKER() === "upstox") return upstoxChain(index, expiry, officialDate);
+  return dhanChain(index, expiry, officialDate);
+}
+
+function demoChain(index) {                  // made-up numbers when nothing is connected
+  const spot = { NIFTY: 26150, BANKNIFTY: 59400, FINNIFTY: 27800, MIDCPNIFTY: 13600 }[index];
+  const step = { NIFTY: 50, BANKNIFTY: 100, FINNIFTY: 50, MIDCPNIFTY: 25 }[index];
+  const atm = Math.round(spot / step) * step, rows = [], r2 = (v) => Math.round(v * 100) / 100;
+  for (let i = -STRIKES_EACH_SIDE; i <= STRIKES_EACH_SIDE; i++) {
+    const k = atm + i * step;
+    const fake = (intr) => {
+      const close = r2(Math.max(intr, 0) + 60 * Math.exp(-Math.abs(k - spot) / (8 * step)) + 2);
+      const prev = r2(close * (0.8 + Math.random() * 0.4));
+      return { prev_close: prev, high: r2(Math.max(close, prev) * 1.15), low: r2(Math.min(close, prev) * 0.85), close };
+    };
+    rows.push({ strike: k, ce: fake(spot - k), pe: fake(k - spot) });
+  }
+  return { spot, rows };
+}
+
+const inFlight = new Map();                  // stops two visitors starting the same EOD fetch at once
+async function getChain(index, expiry, live = false) {
+  const now = istNow();
+  if (live) {
+    if (isDemo()) return { ...demoChain(index), note: "LIVE tab: broker not connected - these are MADE-UP demo numbers. Connect a broker in Broker settings." };
+    const d = await liveChain(index, expiry);
+    d.live = true;
+    d.note = marketIsOpen(now) ? "LIVE MARKET DATA (refreshes automatically)"
+      : "Market is closed - showing the last traded prices (not official closes). Use the End of Day tab for frozen official data.";
+    return d;
+  }
+  if (!FREEZE_EOD) return isDemo() ? demoChain(index) : liveChain(index, expiry);
+
+  const tradeDate = lastTradingDay(now), p = snapshotPath(index, expiry, tradeDate);
+  if (fs.existsSync(p)) return readJSON(p, {});                       // a) already frozen
+  if (isDemo()) return latestSnapshot(index, expiry) || demoChain(index);   // b) nothing connected
+  if (!marketIsOpen(now)) {                                           // c) closed -> fetch once & save
+    if (!inFlight.has(p)) inFlight.set(p, (async () => {
+      try {
+        const data = await liveChain(index, expiry, tradeDate);
+        Object.assign(data, { frozen: true, trade_date: tradeDate, index, expiry, saved_at: now.stamp });
+        writeJSON(p, data);
+        return data;
+      } finally { inFlight.delete(p); }
+    })());
+    return inFlight.get(p);
+  }
+  const snap = latestSnapshot(index, expiry);                         // d) open -> last frozen day
+  if (snap) return snap;
+  const d = await liveChain(index, expiry);
+  d.note = "Market is open - this is LIVE data. Today's EOD copy is saved after 3:30 PM.";
+  return d;
+}
+
+
+// =====================================================================
+// PAPER TRADE LEDGER  (rule-based reviews = learning aid, not advice)
+// =====================================================================
+const ledgerLoad = () => readJSON(LEDGER_FILE, []);
+const ledgerSave = (t) => writeJSON(LEDGER_FILE, t);
+const f2 = (v) => (v == null ? "-" : Number(v).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
+
+async function chainForTrading(index, expiry) {
+  if (!isDemo()) {
+    try { return [await getChain(index, expiry, true), "live"]; }
+    catch (e) { console.log("Live prices failed, using EOD:", e.message); }
+  }
+  return [await getChain(index, expiry), "eod"];
+}
+
+/** Your levels from a chain: ATM, synthetic future/high/low, BEPs, triangles. */
+function levelsOf(d) {
+  const rows = (d.rows || []).filter((r) => r.ce.close != null && r.pe.close != null);
+  if (!rows.length) return {};
+  const ks = (d.rows || []).map((r) => r.strike).sort((a, b) => a - b);
+  let gap = Infinity; for (let i = 1; i < ks.length; i++) if (ks[i] > ks[i - 1]) gap = Math.min(gap, ks[i] - ks[i - 1]);
+  if (!isFinite(gap)) gap = 50;
+  const r = rows.reduce((a, b) => (Math.abs(b.ce.close - b.pe.close) < Math.abs(a.ce.close - a.pe.close) ? b : a));
+  const K = r.strike, c = r.ce, p = r.pe, C = c.close, P = p.close;
+  const lv = { spot: d.spot, atm: K, gap, atm_call: C, atm_put: P, synthetic: K + C - P };
+  if ([c.high, c.low, p.high, p.low].every((v) => v != null)) {
+    lv.syn_high = K + (c.high - p.low); lv.syn_low = K - (p.high - c.low);
+    const bh = ((K + c.high) + (K - p.high)) / 2, bl = ((K + c.low) + (K - p.low)) / 2;
+    Object.assign(lv, { bep_high: bh, bep_low: bl, bep_mid: (bh + bl) / 2 });
+  }
+  const n = Math.ceil(((C + P) / 2) / gap) * gap, w = Math.round((C + P) / gap) * gap;
+  Object.assign(lv, { tri_common: n, tri_call: K - n, tri_put: K + n, wide_common: w, wide_call: K - w, wide_put: K + w });
+  return lv;
+}
+function legPrice(d, leg) {
+  const r = (d.rows || []).find((r) => Number(r.strike) === Number(leg.strike));
+  if (!r) return null;
+  const v = (leg.type === "CE" ? r.ce : r.pe).close;
+  return v == null ? null : Number(v);
+}
+const pnlAt = (legs, lot, S) => legs.reduce((t, l) => {
+  const val = l.type === "CE" ? Math.max(S - l.strike, 0) : Math.max(l.strike - S, 0);
+  return t + (l.side === "BUY" ? 1 : -1) * (val - l.premium) * l.lots * lot;
+}, 0);
+function payoffStats(legs, lot, spot, gap) {
+  const ks = legs.map((l) => l.strike);
+  const lo = Math.min(spot * 0.85, ...ks.map((k) => k - 10 * gap)), hi = Math.max(spot * 1.15, ...ks.map((k) => k + 10 * gap));
+  const xs = [...new Set([...Array(801).keys()].map((i) => lo + (hi - lo) * i / 800).concat(ks))].sort((a, b) => a - b);
+  const ys = xs.map((x) => pnlAt(legs, lot, x)), bes = [];
+  for (let i = 1; i < xs.length; i++) {
+    const [x0, y0, x1, y1] = [xs[i - 1], ys[i - 1], xs[i], ys[i]];
+    if ((y0 < 0 && y1 >= 0) || (y0 > 0 && y1 <= 0)) bes.push(Math.round(x0 + (x1 - x0) * (-y0) / (y1 - y0)));
+  }
+  const n = ys.length - 1;
+  const unlUp = ys[1] - ys[0] < -1e-9 || ys[n] - ys[n - 1] > 1e-9, unlDn = ys[1] - ys[0] > 1e-9 || ys[n] - ys[n - 1] < -1e-9;
+  const net = legs.reduce((t, l) => t + (l.side === "SELL" ? 1 : -1) * l.premium * l.lots * lot, 0);
+  const r2 = (v) => Math.round(v * 100) / 100;
+  return { net: r2(net), max_profit: unlUp ? null : r2(Math.max(...ys)), max_loss: unlDn ? null : r2(Math.min(...ys)),
+           breakevens: [...new Set(bes)].sort((a, b) => a - b) };
+}
+
+function entryOpinion(t) {
+  const lv = t.levels_in, st = t.stats, ops = [];
+  ops.push((st.net >= 0 ? "Credit" : "Debit") + ` trade: net premium ${f2(Math.abs(st.net))}.`);
+  if (st.max_loss == null) ops.push("Risk is UNLIMITED on at least one side - decide your stop-loss level before the market moves.");
+  else {
+    ops.push(`Risk is defined: maximum loss ${f2(st.max_loss)}, maximum profit ` + (st.max_profit == null ? "unlimited." : f2(st.max_profit) + "."));
+    if (st.max_profit && st.max_loss) {
+      const rr = Math.abs(st.max_profit / st.max_loss);
+      ops.push(`Reward : risk = ${rr.toFixed(2)} : 1` + (rr < 1 ? " - you risk more than you can make; this needs a high win rate." : "."));
+    }
+  }
+  const bes = st.breakevens;
+  if (lv.syn_low != null && bes.length) {
+    const lo = lv.syn_low, hi = lv.syn_high, rng = `synthetic range ${f2(lo)} - ${f2(hi)}`;
+    if (bes.length >= 2) {
+      const a = bes[0], b = bes.at(-1);
+      if (a <= lo && b >= hi) ops.push(`Break-evens ${a} / ${b} are OUTSIDE the ${rng}: the market can swing across the whole range the options priced in and you still break even.`);
+      else if (a >= lo && b <= hi) ops.push(`Break-evens ${a} / ${b} are INSIDE the ${rng}: a move the options already priced in can put you in loss.`);
+      else ops.push(`Break-evens ${a} / ${b} only partly cover the ${rng}.`);
+    } else ops.push(`Single break-even ${bes[0]} (${bes[0] > lv.synthetic ? "above" : "below"} the synthetic future ${f2(lv.synthetic)}); ${rng}.`);
+  }
+  if (lv.spot && lv.synthetic) {
+    const diff = lv.spot - lv.synthetic;
+    ops.push(`At entry spot ${f2(lv.spot)} was ${f2(Math.abs(diff))} ${diff > 0 ? "above" : "below"} the synthetic future ${f2(lv.synthetic)}.`);
+  }
+  if (lv.bep_mid != null && lv.spot) {
+    const where = lv.spot > Math.max(lv.bep_high, lv.bep_low) ? "above BEP High" : lv.spot < Math.min(lv.bep_high, lv.bep_low) ? "below BEP Low" : "between the BEP High and BEP Low";
+    ops.push(`Spot was ${where} (BEP mid ${f2(lv.bep_mid)}).`);
+  }
+  const corners = new Set([lv.tri_call, lv.tri_put, lv.wide_call, lv.wide_put]);
+  const hits = [...new Set(t.legs.map((l) => l.strike))].filter((k) => corners.has(k)).sort((a, b) => a - b);
+  if (hits.length) ops.push("Uses your triangle corner strike(s): " + hits.join(", ") + ".");
+  if (!t.note_in) ops.push("No entry reason written - add one next time so the ledger can teach you something.");
+  return ops;
+}
+function exitOpinion(t) {
+  const st = t.stats, ops = [], pnl = t.pnl;
+  ops.push((pnl >= 0 ? "PROFIT " : "LOSS ") + f2(Math.abs(pnl)) + ".");
+  if (pnl > 0 && st.max_profit) ops.push(`Captured ${Math.round(pnl / st.max_profit * 100)}% of the maximum possible profit.`);
+  if (pnl < 0 && st.max_loss) ops.push(`Lost ${Math.round(Math.abs(pnl / st.max_loss) * 100)}% of the maximum possible loss.`);
+  if (pnl < 0 && st.max_loss == null) ops.push("Loss on an unlimited-risk trade - check that you exited at the stop you planned.");
+  const h = (new Date(t.closed_at + "Z") - new Date(t.opened_at + "Z")) / 3600000;
+  ops.push(h < 48 ? `Held for ${h.toFixed(1)} hours.` : `Held for ${(h / 24).toFixed(1)} days.`);
+  const lv0 = t.levels_in, lv1 = t.levels_out || {};
+  if (lv0.spot && lv1.spot) {
+    const mv = lv1.spot - lv0.spot;
+    ops.push(`Spot moved ${mv >= 0 ? "+" : ""}${f2(mv)} while you held it (${f2(lv0.spot)} → ${f2(lv1.spot)}).`);
+    if (lv0.syn_high != null) ops.push(lv1.spot > lv0.syn_high ? "Spot finished ABOVE the entry-day synthetic high."
+      : lv1.spot < lv0.syn_low ? "Spot finished BELOW the entry-day synthetic low." : "Spot stayed inside the entry-day synthetic range.");
+  }
+  if (!t.note_out) ops.push("No exit reason written.");
+  return ops;
+}
+function overallReview(trades) {
+  const closed = trades.filter((t) => t.status === "closed");
+  if (!closed.length) return ["No closed paper trades yet."];
+  const wins = closed.filter((t) => t.pnl > 0).map((t) => t.pnl), losses = closed.filter((t) => t.pnl <= 0).map((t) => t.pnl);
+  const sum = (a) => a.reduce((x, y) => x + y, 0);
+  const ops = [`${closed.length} closed trades, win rate ${Math.round(wins.length / closed.length * 100)}%, total P&L ${f2(sum(closed.map((t) => t.pnl)))}.`];
+  if (wins.length && losses.length) {
+    const aw = sum(wins) / wins.length, al = Math.abs(sum(losses) / losses.length);
+    ops.push(`Average win ${f2(aw)} vs average loss ${f2(al)}` + (al > aw ? " - your losses are bigger than your wins; tighten stops or let winners run." : " - good: wins are bigger than losses."));
+  }
+  const unl = closed.filter((t) => t.stats.max_loss == null);
+  if (unl.length) ops.push(`Unlimited-risk trades: ${unl.length}, their total P&L ${f2(sum(unl.map((t) => t.pnl)))}.`);
+  const noNote = closed.filter((t) => !t.note_in).length;
+  if (noNote) ops.push(`${noNote} trade(s) have no entry reason written.`);
+  return ops;
+}
+
+
+// =====================================================================
+// LOGIN (password protection)
+// =====================================================================
+// Password: APP_PASSWORD environment variable, or created on the first visit
+// (stored as a salted scrypt hash in data/auth.json - never as plain text).
+const auth = readJSON(AUTH_FILE, {});
+if (!auth.secret) { auth.secret = crypto.randomBytes(32).toString("hex"); writeJSON(AUTH_FILE, auth); }
+const hashPw = (pw, salt) => crypto.scryptSync(pw, salt, 64).toString("hex");
+const passwordIsSet = () => !!(process.env.APP_PASSWORD || auth.hash);
+function checkPassword(pw) {
+  if (process.env.APP_PASSWORD) {
+    const a = Buffer.from(String(pw)), b = Buffer.from(process.env.APP_PASSWORD);
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
+  }
+  return auth.hash && crypto.timingSafeEqual(Buffer.from(hashPw(String(pw), auth.salt), "hex"), Buffer.from(auth.hash, "hex"));
+}
+const sign = (v) => crypto.createHmac("sha256", auth.secret).update(v).digest("hex");
+function makeSession() {
+  const exp = Date.now() + 30 * 24 * 3600 * 1000;              // stay logged in for 30 days
+  return `${exp}.${sign(String(exp) + (auth.hash || process.env.APP_PASSWORD || ""))}`;
+}
+function sessionValid(tok) {
+  if (!tok) return false;
+  const [exp, sig] = tok.split(".");
+  if (!exp || !sig || Number(exp) < Date.now()) return false;
+  const good = sign(exp + (auth.hash || process.env.APP_PASSWORD || ""));   // changing the password logs everyone out
+  return sig.length === good.length && crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(good));
+}
+const cookies = (req) => Object.fromEntries((req.headers.cookie || "").split(";").map((c) => c.trim().split("=").map(decodeURIComponent)).filter((p) => p[0]));
+
+const loginTries = new Map();                // slow down password guessing: 10 tries / 15 min per IP
+function tooManyTries(ip) {
+  const now = Date.now(), list = (loginTries.get(ip) || []).filter((t) => now - t < 15 * 60 * 1000);
+  loginTries.set(ip, list);
+  return list.length >= 10;
+}
+
+
+// =====================================================================
+// WEB SERVER
+// =====================================================================
+const app = express();
+app.set("trust proxy", 1);                    // Hostinger runs the app behind a proxy (HTTPS)
+app.disable("x-powered-by");
+app.use(express.json({ limit: "200kb" }));
+app.use(express.urlencoded({ extended: false }));
+
+const env = nunjucks.configure(path.join(__dirname, "views"), { autoescape: true, express: app, noCache: false });
+env.addFilter("tojson", (v) => new nunjucks.runtime.SafeString(JSON.stringify(v).replace(/</g, "\\u003c")));
+const view = (res, name, ctx) => res.render(name, ctx);
+
+const baseUrl = (req) => process.env.BASE_URL || `${req.protocol}://${req.get("host")}`;
+const commonCtx = () => ({ broker_name: BROKERS[BROKER()][0], demo: isDemo() });
+
+// ---- login pages (open to everyone) ----
+app.get("/login", (req, res) => view(res, "login.njk", { setup: !passwordIsSet(), msg: req.query.msg || "" }));
+app.post("/login", (req, res) => {
+  const ip = req.ip;
+  if (tooManyTries(ip)) return res.redirect("/login?msg=" + encodeURIComponent("Too many tries. Wait 15 minutes."));
+  const pw = String(req.body.password || "");
+  if (!passwordIsSet()) {                                        // first visit: create the password
+    if (pw.length < 8 || pw !== String(req.body.password2 || "")) return res.redirect("/login?msg=" + encodeURIComponent("Use at least 8 characters, typed the same twice."));
+    auth.salt = crypto.randomBytes(16).toString("hex"); auth.hash = hashPw(pw, auth.salt); writeJSON(AUTH_FILE, auth);
+  } else if (!checkPassword(pw)) {
+    loginTries.get(ip).push(Date.now());
+    return res.redirect("/login?msg=" + encodeURIComponent("Wrong password."));
+  }
+  res.setHeader("Set-Cookie", `oc_session=${makeSession()}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000${req.secure ? "; Secure" : ""}`);
+  res.redirect("/");
+});
+app.get("/logout", (req, res) => { res.setHeader("Set-Cookie", "oc_session=; Path=/; Max-Age=0"); res.redirect("/login"); });
+
+// ---- everything below needs a login ----
+app.use((req, res, next) => {
+  if (sessionValid(cookies(req).oc_session)) return next();
+  if (req.path.startsWith("/api/")) return res.status(401).json({ error: "Please log in again." });
+  res.redirect("/login");
+});
+
+// ---- tabs ----
+app.get(["/", "/live"], (req, res) => view(res, "index.njk", {
+  mode: req.path === "/live" ? "live" : "eod", indices: Object.keys(INDICES), default: DEFAULT_INDEX,
+  refresh: AUTO_REFRESH_SECONDS, premium: DEFAULT_PREMIUM, ctrl: CONTROL_MAX_DIFF, triround: TRIANGLE_ROUND_TO,
+  tol: SYNTHETIC_TOLERANCE, ...commonCtx() }));
+app.get("/strategy", (req, res) => view(res, "strategy.njk", { mode: "strategy", indices: Object.keys(INDICES), default: DEFAULT_INDEX, lots: LOT_SIZES, ...commonCtx() }));
+app.get("/ledger", (req, res) => view(res, "ledger.njk", commonCtx()));
+
+const wrap = (fn) => async (req, res) => { try { res.json(await fn(req, res)); } catch (e) { res.status(500).json({ error: String(e.message || e) }); } };
+const indexOk = (i) => { if (!INDICES[i]) throw new Error("Unknown index"); return i; };
+const expiryOk = (e) => { if (!/^\d{4}-\d{2}-\d{2}$/.test(e || "")) throw new Error("Bad expiry"); return e; };
+
+app.get("/api/expiries", wrap((req) => getExpiries(indexOk(req.query.index || DEFAULT_INDEX))));
+app.get("/api/chain", wrap((req) => getChain(indexOk(req.query.index || DEFAULT_INDEX), expiryOk(req.query.expiry), req.query.live === "1")));
+
+// ---- broker settings ----
+const mask = (v) => (v ? "•".repeat(8) + String(v).slice(-4) : "");
+app.get("/settings", (req, res) => {
+  const saved = {};
+  for (const b of Object.keys(BROKERS)) { saved[b] = {}; for (const [k, , secret] of BROKER_FIELDS[b]) { const v = (SETTINGS[b] || {})[k] || ""; saved[b][k] = secret ? mask(v) : v; } }
+  view(res, "settings.njk", { brokers: BROKERS, fields: BROKER_FIELDS, saved, current: BROKER(),
+    status: { zerodha: (SETTINGS.zerodha || {}).token_date || "", upstox: (SETTINGS.upstox || {}).token_date || "" },
+    msg: req.query.msg || "", today: istNow().date, base_url: baseUrl(req) });
+});
+app.post("/api/settings", (req, res) => {
+  const b = req.body.broker;
+  if (!BROKERS[b]) return res.status(400).json({ error: "unknown broker" });
+  SETTINGS.broker = b; const cur = (SETTINGS[b] ||= {});
+  for (const [k, , secret] of BROKER_FIELDS[b]) {
+    const v = String((req.body.fields || {})[k] || "").trim();
+    if (secret && v.startsWith("•")) continue;                   // unchanged masked value
+    cur[k] = v;
+  }
+  saveSettings();
+  res.json({ ok: true, demo: isDemo() });
+});
+app.get("/api/test", async (req, res) => {
+  if (isDemo()) return res.json({ ok: false, msg: "Not connected yet (missing details, or today's login not done)." });
+  try { const ex = await getExpiries(DEFAULT_INDEX); res.json({ ok: true, msg: `Connected to ${BROKERS[BROKER()][0]}. Found ${ex.length} expiries, nearest ${ex[0] || "-"}.` }); }
+  catch (e) { res.json({ ok: false, msg: String(e.message).slice(0, 300) }); }
+});
+
+// ---- Zerodha daily login ----
+app.get("/zerodha/login", (req, res) => {
+  const key = (SETTINGS.zerodha || {}).api_key;
+  if (!key) return res.redirect("/settings?msg=" + encodeURIComponent("Save your Zerodha API key first"));
+  res.redirect(`https://kite.zerodha.com/connect/login?v=3&api_key=${encodeURIComponent(key)}`);
+});
+app.get("/zerodha/callback", async (req, res) => {
+  const z = (SETTINGS.zerodha ||= {}), rt = req.query.request_token;
+  if (!rt) return res.redirect("/settings?msg=" + encodeURIComponent("Zerodha login was cancelled"));
+  const checksum = crypto.createHash("sha256").update((z.api_key || "") + rt + (z.api_secret || "")).digest("hex");
+  const r = await fetch(KITE_BASE + "/session/token", { method: "POST", headers: { "X-Kite-Version": "3", "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ api_key: z.api_key || "", request_token: rt, checksum }) });
+  const text = await r.text();
+  if (r.status !== 200) return res.redirect("/settings?msg=" + encodeURIComponent("Zerodha login failed: " + text.slice(0, 150)));
+  Object.assign(z, { access_token: JSON.parse(text).data.access_token, token_date: istNow().date });
+  SETTINGS.broker = "zerodha"; saveSettings();
+  res.redirect("/settings?msg=" + encodeURIComponent("Zerodha login OK for today"));
+});
+
+// ---- Upstox daily login ----
+app.get("/upstox/login", (req, res) => {
+  const key = (SETTINGS.upstox || {}).api_key;
+  if (!key) return res.redirect("/settings?msg=" + encodeURIComponent("Save your Upstox API key first"));
+  res.redirect(`https://api.upstox.com/v2/login/authorization/dialog?response_type=code&client_id=${encodeURIComponent(key)}&redirect_uri=${encodeURIComponent(baseUrl(req) + "/upstox/callback")}`);
+});
+app.get("/upstox/callback", async (req, res) => {
+  const u = (SETTINGS.upstox ||= {}), code = req.query.code;
+  if (!code) return res.redirect("/settings?msg=" + encodeURIComponent("Upstox login was cancelled"));
+  const r = await fetch(UPSTOX_BASE + "/login/authorization/token", { method: "POST",
+    headers: { Accept: "application/json", "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ code, client_id: u.api_key || "", client_secret: u.api_secret || "",
+                                redirect_uri: baseUrl(req) + "/upstox/callback", grant_type: "authorization_code" }) });
+  const text = await r.text();
+  if (r.status !== 200) return res.redirect("/settings?msg=" + encodeURIComponent("Upstox login failed: " + text.slice(0, 150)));
+  Object.assign(u, { access_token: JSON.parse(text).access_token, token_date: istNow().date });
+  SETTINGS.broker = "upstox"; saveSettings();
+  res.redirect("/settings?msg=" + encodeURIComponent("Upstox login OK for today"));
+});
+
+// ---- paper trade ledger ----
+app.get("/api/paper", (req, res) => { const t = ledgerLoad(); res.json({ trades: t, overall: overallReview(t) }); });
+app.post("/api/paper/open", wrap(async (req) => {
+  const b = req.body;
+  const legs = (b.legs || []).map((l) => ({ side: l.side === "SELL" ? "SELL" : "BUY", type: l.type === "PE" ? "PE" : "CE",
+    strike: Number(l.strike), lots: parseInt(l.lots, 10) || 1, premium: Number(l.premium) || 0 }));
+  if (!legs.length) throw new Error("No legs");
+  const index = indexOk(b.index), expiry = expiryOk(b.expiry);
+  const [d, src] = await chainForTrading(index, expiry), lv = levelsOf(d), lot = parseInt(b.lot, 10) || 1;
+  const t = { id: Date.now(), status: "open", index, expiry, lot, legs, note_in: String(b.note || "").trim().slice(0, 2000),
+    price_source: src, opened_at: istNow().iso, levels_in: lv, stats: payoffStats(legs, lot, lv.spot || legs[0].strike, lv.gap || 50) };
+  t.opinion_in = entryOpinion(t);
+  const all = ledgerLoad(); all.push(t); ledgerSave(all);
+  return t;
+}));
+app.get("/api/paper/mtm", wrap(async () => {
+  const out = {}, cache = {};
+  for (const t of ledgerLoad().filter((t) => t.status === "open")) {
+    const key = t.index + "|" + t.expiry;
+    if (!cache[key]) { try { cache[key] = await chainForTrading(t.index, t.expiry); } catch (e) { cache[key] = [{ rows: [] }, "error: " + String(e.message).slice(0, 80)]; } }
+    const [d, src] = cache[key], prices = t.legs.map((l) => legPrice(d, l));
+    const pnl = prices.includes(null) ? null : t.legs.reduce((s, l, i) => s + (l.side === "BUY" ? 1 : -1) * (prices[i] - l.premium) * l.lots * t.lot, 0);
+    out[t.id] = { prices, pnl, spot: d.spot, source: src };
+  }
+  return out;
+}));
+app.post("/api/paper/close", wrap(async (req) => {
+  const all = ledgerLoad(), t = all.find((x) => x.id === req.body.id);
+  if (!t || t.status !== "open") throw new Error("Trade not found or already closed");
+  const exits = (req.body.exit_prices || []).map(Number);
+  if (exits.length !== t.legs.length || exits.some((v) => isNaN(v))) throw new Error("Enter an exit price for every leg.");
+  const [d] = await chainForTrading(t.index, t.expiry);
+  Object.assign(t, { status: "closed", exit_prices: exits, note_out: String(req.body.note || "").trim().slice(0, 2000),
+    closed_at: istNow().iso, levels_out: levelsOf(d),
+    pnl: Math.round(t.legs.reduce((s, l, i) => s + (l.side === "BUY" ? 1 : -1) * (exits[i] - l.premium) * l.lots * t.lot, 0) * 100) / 100 });
+  t.opinion_out = exitOpinion(t);
+  ledgerSave(all);
+  return t;
+}));
+app.post("/api/paper/delete", (req, res) => { ledgerSave(ledgerLoad().filter((t) => t.id !== req.body.id)); res.json({ ok: true }); });
+
+// ---- start ----
+app.listen(PORT, () => {
+  console.log(`\n  Option chain web app running on port ${PORT}  (open http://localhost:${PORT})`);
+  console.log(`  Broker: ${BROKERS[BROKER()][0]}` + (isDemo() ? "  (not connected - open Broker settings)" : "  (connected)"));
+  console.log(`  Data folder: ${DATA_DIR}\n`);
+});

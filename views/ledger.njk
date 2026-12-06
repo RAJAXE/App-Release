@@ -1,0 +1,126 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Paper Trade Ledger</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+ body{font-family:Arial,Helvetica,sans-serif;margin:0;background:#f4f6f9;color:#222}
+ header{background:#1f3c88;color:#fff;padding:12px 20px;display:flex;gap:14px;align-items:center}
+ header h1{font-size:20px;margin:0}
+ .tabs{display:flex;gap:4px;background:#16306e;padding:0 20px}
+ .tabs a{color:#cdd6f0;text-decoration:none;padding:10px 18px;font-weight:bold;font-size:14px;border-bottom:3px solid transparent}
+ .tabs a.on{color:#fff;border-bottom-color:#f7a400;background:#1f3c88}
+ .wrap{padding:14px 20px}
+ .panel{background:#fff;border:1px solid #dde2ea;border-radius:8px;padding:14px;margin-bottom:14px}
+ h2{font-size:16px;margin:0 0 10px;color:#1f3c88}
+ .stats{display:flex;flex-wrap:wrap;gap:10px}
+ .stat{flex:1 1 150px;background:#f7f9fc;border:1px solid #dde2ea;border-radius:6px;padding:8px 10px}
+ .stat .l{font-size:11px;color:#555;text-transform:uppercase} .stat .v{font-size:20px;font-weight:bold}
+ .pos{color:#0b6b2b} .neg{color:#b00020}
+ .trade{border:1px solid #dde2ea;border-left:6px solid #1f3c88;border-radius:6px;padding:10px 12px;margin-bottom:10px;background:#fff}
+ .trade.closed.win{border-left-color:#0b6b2b} .trade.closed.loss{border-left-color:#b00020}
+ .top{display:flex;flex-wrap:wrap;gap:14px;align-items:baseline}
+ .top b.big{font-size:18px}
+ table{border-collapse:collapse;font-size:13px;margin:8px 0}
+ th,td{border:1px solid #dde2ea;padding:4px 8px;text-align:center} th{background:#e9eef6}
+ td input{width:80px;padding:3px}
+ ul{margin:6px 0 0 18px;padding:0;font-size:13px} li{margin:2px 0}
+ .op{background:#f5effc;border-radius:6px;padding:6px 10px;margin-top:6px}
+ .op b{color:#5b21b6;font-size:12px}
+ button{padding:6px 12px;border:none;border-radius:4px;background:#f7a400;color:#fff;font-weight:bold;cursor:pointer}
+ button.sec{background:#1f3c88} button.del{background:#999}
+ .note{font-size:12px;color:#555}
+ textarea{width:100%;box-sizing:border-box;margin-top:6px}
+</style></head><body>
+<header><h1>Paper Trade Ledger</h1>
+ <button class="sec" onclick="load()">Refresh prices</button>
+ <label style="font-size:13px"><input type="checkbox" id="auto" checked> auto-refresh every 30s</label>
+ <a href="/settings" style="margin-left:auto;color:#fff;font-weight:bold">&#9881; Broker settings ({{broker_name}})</a></header>
+<nav class="tabs"><a href="/">End of Day</a><a href="/live">Live Market</a><a href="/strategy">Strategy Payoff</a><a href="/ledger" class="on">Paper Trade Ledger</a><a href="/logout" style="margin-left:auto">Log out</a></nav>
+<div class="wrap">
+ {% if demo %}<div class="panel note">Broker not connected: open trades are valued with the saved End-of-Day prices, so P&amp;L will not move until you connect a broker.</div>{% endif %}
+ <div class="panel"><h2>Summary</h2>
+  <div class="stats">
+   <div class="stat"><div class="l">Open trades</div><div class="v" id="s_open">-</div></div>
+   <div class="stat"><div class="l">Open P&amp;L (now)</div><div class="v" id="s_mtm">-</div></div>
+   <div class="stat"><div class="l">Closed trades</div><div class="v" id="s_closed">-</div></div>
+   <div class="stat"><div class="l">Realised P&amp;L</div><div class="v" id="s_real">-</div></div>
+   <div class="stat"><div class="l">Win rate</div><div class="v" id="s_win">-</div></div>
+  </div>
+  <div class="op"><b>OVERALL REVIEW</b><ul id="overall"></ul></div>
+  <div class="note" style="margin-top:6px">Reviews are automatic, rule-based checks of your own trades against your own levels - a learning aid, not trading advice.
+  Add trades from the <a href="/strategy">Strategy Payoff</a> tab ("Take as paper trade").</div>
+ </div>
+ <div class="panel"><h2>Open trades</h2><div id="open"><div class="note">None.</div></div></div>
+ <div class="panel"><h2>Closed trades</h2><div id="closed"><div class="note">None.</div></div></div>
+</div>
+<script>
+const fmt = v => (v===null||v===undefined||isNaN(v)) ? "-" : (Number(v)+0).toLocaleString("en-IN",{maximumFractionDigits:2});
+const cls = v => v==null ? "" : (v>=0 ? "pos" : "neg");
+const dt = s => s ? s.replace("T"," ") : "-";
+let trades = [], mtm = {};
+function legsTable(t, prices, editable){
+  return `<table><tr><th>Side</th><th>Type</th><th>Strike</th><th>Lots</th><th>Entry</th><th>${t.status==="open"?"Now":"Exit"}</th><th>Leg P&amp;L</th></tr>` +
+   t.legs.map((l,i)=>{ const p = prices ? prices[i] : null;
+     const lp = p==null ? null : (l.side==="BUY"?1:-1)*(p-l.premium)*l.lots*t.lot;
+     return `<tr><td style="color:${l.side==="BUY"?"#0b6b2b":"#b00020"};font-weight:bold">${l.side}</td><td>${l.type}</td><td>${l.strike}</td><td>${l.lots}</td>
+       <td>${fmt(l.premium)}</td><td>${editable?`<input id="x_${t.id}_${i}" type="number" step="0.05" value="${p??""}">`:fmt(p)}</td>
+       <td class="${cls(lp)}">${fmt(lp)}</td></tr>`;}).join("") + `</table>`;
+}
+function levelsLine(lv){
+  if(!lv||!lv.atm) return "";
+  return `<div class="note">Levels at entry: spot ${fmt(lv.spot)} · ATM ${lv.atm} · synthetic ${fmt(lv.synthetic)} · syn high/low ${fmt(lv.syn_high)} / ${fmt(lv.syn_low)}
+   · BEP H/M/L ${fmt(lv.bep_high)} / ${fmt(lv.bep_mid)} / ${fmt(lv.bep_low)} · triangle ${lv.tri_call} CE / ${lv.tri_put} PE · wide ${lv.wide_call} CE / ${lv.wide_put} PE</div>`;
+}
+function render(){
+  const open = trades.filter(t=>t.status==="open"), closed = trades.filter(t=>t.status==="closed").reverse();
+  let totM = 0, anyM = false;
+  document.getElementById("open").innerHTML = open.length ? open.map(t=>{
+    const m = mtm[t.id] || {}; if(m.pnl!=null){ totM += m.pnl; anyM = true; }
+    const s = t.stats;
+    return `<div class="trade"><div class="top"><b class="big">#${t.id%100000} ${t.index} ${t.expiry}</b>
+      <span>Opened ${dt(t.opened_at)}</span><span>P&amp;L now: <b class="big ${cls(m.pnl)}">${fmt(m.pnl)}</b></span>
+      <span class="note">spot now ${fmt(m.spot)} · prices: ${m.source||"-"}</span></div>
+      ${legsTable(t, m.prices, true)}
+      <div class="note">Net ${s.net>=0?"credit":"debit"} ${fmt(Math.abs(s.net))} · max profit ${s.max_profit==null?"unlimited":fmt(s.max_profit)} · max loss ${s.max_loss==null?"unlimited":fmt(s.max_loss)} · break-evens ${s.breakevens.join(" / ")||"none"}</div>
+      ${levelsLine(t.levels_in)}
+      ${t.note_in?`<div class="note"><b>Your entry reason:</b> ${t.note_in}</div>`:""}
+      <div class="op"><b>ENTRY REVIEW</b><ul>${t.opinion_in.map(o=>`<li>${o}</li>`).join("")}</ul></div>
+      <textarea id="n_${t.id}" rows="2" placeholder="Why are you exiting? (exit reason)"></textarea>
+      <button onclick="closeTrade(${t.id})">Close trade at these prices</button>
+      <button class="del" onclick="del(${t.id})">Delete</button></div>`;}).join("") : `<div class="note">None.</div>`;
+  document.getElementById("closed").innerHTML = closed.length ? closed.map(t=>`
+    <div class="trade closed ${t.pnl>=0?"win":"loss"}"><div class="top"><b class="big">#${t.id%100000} ${t.index} ${t.expiry}</b>
+      <span>${dt(t.opened_at)} → ${dt(t.closed_at)}</span><span>Result: <b class="big ${cls(t.pnl)}">${fmt(t.pnl)}</b></span></div>
+      ${legsTable(t, t.exit_prices, false)}
+      ${levelsLine(t.levels_in)}
+      ${t.note_in?`<div class="note"><b>Entry reason:</b> ${t.note_in}</div>`:""}
+      ${t.note_out?`<div class="note"><b>Exit reason:</b> ${t.note_out}</div>`:""}
+      <div class="op"><b>ENTRY REVIEW</b><ul>${t.opinion_in.map(o=>`<li>${o}</li>`).join("")}</ul></div>
+      <div class="op"><b>EXIT REVIEW</b><ul>${(t.opinion_out||[]).map(o=>`<li>${o}</li>`).join("")}</ul></div>
+      <button class="del" onclick="del(${t.id})">Delete</button></div>`).join("") : `<div class="note">None.</div>`;
+  const real = closed.reduce((a,t)=>a+t.pnl,0), wins = closed.filter(t=>t.pnl>0).length;
+  const set=(id,v,c)=>{const e=document.getElementById(id); e.textContent=v; e.className="v "+(c||"");};
+  set("s_open", open.length); set("s_mtm", anyM?fmt(totM):"-", anyM?cls(totM):"");
+  set("s_closed", closed.length); set("s_real", fmt(real), cls(real));
+  set("s_win", closed.length ? Math.round(wins/closed.length*100)+"%" : "-");
+}
+async function load(){
+  const d = await (await fetch("/api/paper")).json();
+  trades = d.trades;
+  document.getElementById("overall").innerHTML = d.overall.map(o=>`<li>${o}</li>`).join("");
+  render();
+  if(trades.some(t=>t.status==="open")){ mtm = await (await fetch("/api/paper/mtm")).json(); render(); }
+}
+async function closeTrade(id){
+  const t = trades.find(x=>x.id===id);
+  const exits = t.legs.map((l,i)=>Number(document.getElementById(`x_${id}_${i}`).value));
+  if(exits.some(v=>isNaN(v))) return alert("Enter an exit price for every leg.");
+  const note = document.getElementById("n_"+id).value;
+  const r = await (await fetch("/api/paper/close",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id, exit_prices:exits, note})})).json();
+  if(r.error) alert(r.error); load();
+}
+async function del(id){
+  if(!confirm("Delete this trade from the ledger?")) return;
+  await fetch("/api/paper/delete",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id})}); load();
+}
+setInterval(()=>{ if(document.getElementById("auto").checked) load(); }, 30000);
+load();
+</script></body></html>

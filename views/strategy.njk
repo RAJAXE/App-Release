@@ -1,0 +1,226 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Strategy Payoff</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+ body{font-family:Arial,Helvetica,sans-serif;margin:0;background:#f4f6f9;color:#222}
+ header{background:#1f3c88;color:#fff;padding:12px 20px;display:flex;flex-wrap:wrap;gap:14px;align-items:center}
+ header h1{font-size:20px;margin:0 16px 0 0}
+ select,button,input{padding:6px 8px;font-size:14px;border-radius:4px;border:1px solid #ccc}
+ button{background:#f7a400;border:none;color:#fff;cursor:pointer;font-weight:bold}
+ button.sec{background:#1f3c88} button.del{background:#b00020;padding:4px 9px}
+ .tabs{display:flex;gap:4px;background:#16306e;padding:0 20px}
+ .tabs a{color:#cdd6f0;text-decoration:none;padding:10px 18px;font-weight:bold;font-size:14px;border-bottom:3px solid transparent}
+ .tabs a.on{color:#fff;border-bottom-color:#f7a400;background:#1f3c88}
+ .wrap{padding:14px 20px;display:flex;flex-wrap:wrap;gap:16px}
+ .panel{background:#fff;border:1px solid #dde2ea;border-radius:8px;padding:14px}
+ .left{flex:1 1 520px} .right{flex:1 1 560px}
+ table{border-collapse:collapse;width:100%;font-size:13px}
+ th,td{border:1px solid #dde2ea;padding:5px;text-align:center}
+ th{background:#e9eef6}
+ td input,td select{width:100%;box-sizing:border-box;padding:4px}
+ .presets button{margin:3px 4px 3px 0;background:#e9eef6;color:#1f3c88;border:1px solid #c7d2ea;font-size:12px}
+ .stats{display:flex;flex-wrap:wrap;gap:10px;margin-top:10px}
+ .stat{flex:1 1 140px;background:#f7f9fc;border:1px solid #dde2ea;border-radius:6px;padding:8px 10px}
+ .stat .l{font-size:11px;color:#555;text-transform:uppercase} .stat .v{font-size:18px;font-weight:bold;margin-top:2px}
+ .pos{color:#0b6b2b} .neg{color:#b00020}
+ .note{font-size:12px;color:#555;margin-top:8px}
+ canvas{width:100%;height:420px;display:block}
+ .demo{background:#fff3cd;color:#7a5a00;padding:6px 20px;font-size:13px}
+</style></head><body>
+<header>
+ <h1>Strategy Payoff</h1>
+ <label>Index <select id="index">{% for i in indices %}<option {% if i==default %}selected{% endif %}>{{i}}</option>{% endfor %}</select></label>
+ <label>Expiry <select id="expiry"></select></label>
+ <label>Prices from <select id="src"><option value="eod">End of Day (official close)</option><option value="live">Live (LTP)</option></select></label>
+ <button onclick="loadChain()">Load prices</button>
+ <a href="/settings" style="margin-left:auto;color:#fff;font-weight:bold">&#9881; Broker settings ({{broker_name}})</a>
+</header>
+<nav class="tabs">
+ <a href="/">End of Day</a><a href="/live">Live Market</a><a href="/strategy" class="on">Strategy Payoff</a><a href="/ledger">Paper Trade Ledger</a>
+<a href="/logout" style="margin-left:auto">Log out</a></nav>
+{% if demo %}<div class="demo">Broker not connected: End-of-Day prices come from the saved files; Live prices are demo numbers.</div>{% endif %}
+<div class="wrap">
+ <div class="panel left">
+  <div><b>Spot:</b> <span id="spot">-</span> &nbsp; <b>ATM (close-difference):</b> <span id="atm">-</span>
+       &nbsp; <b>Lot size:</b> <input id="lot" type="number" style="width:80px"> <span class="note">(check NSE's current lot size)</span></div>
+  <div class="presets" style="margin-top:10px"><b style="font-size:13px">Quick strategies (around ATM):</b><br>
+   <button onclick="preset('ls')">Long Straddle</button><button onclick="preset('ss')">Short Straddle</button>
+   <button onclick="preset('lg')">Long Strangle</button><button onclick="preset('sg')">Short Strangle</button>
+   <button onclick="preset('bcs')">Bull Call Spread</button><button onclick="preset('bps')">Bear Put Spread</button>
+   <button onclick="preset('ic')">Iron Condor</button><button onclick="preset('tri')">Triangle corners (sell)</button>
+  </div>
+  <table style="margin-top:10px">
+   <thead><tr><th>Buy / Sell</th><th>CE / PE</th><th>Strike</th><th>Lots</th><th>Premium</th><th></th></tr></thead>
+   <tbody id="legs"></tbody>
+  </table>
+  <button class="sec" style="margin-top:8px" onclick="addLeg()">+ Add leg</button>
+  <button style="margin-top:8px;background:#777" onclick="legs=[];render()">Clear all</button>
+  <div style="margin-top:12px;border-top:1px solid #dde2ea;padding-top:10px">
+   <b style="font-size:13px">Paper trade</b>
+   <textarea id="pnote" rows="2" style="width:100%;box-sizing:border-box;margin-top:4px" placeholder="Why are you taking this trade? (entry reason - the ledger reviews it)"></textarea>
+   <button onclick="takePaper()" style="margin-top:6px;background:#0b6b2b">Take as paper trade</button>
+   <span id="pmsg" class="note"></span>
+  </div>
+  <div class="note">Premium is filled from the loaded prices when you pick a strike; you can type your own (e.g. your actual fill price).
+  Payoff is at EXPIRY: each leg = (value at expiry − premium) × lots × lot size; sells are the opposite.</div>
+ </div>
+ <div class="panel right">
+  <canvas id="cv"></canvas>
+  <div class="stats">
+   <div class="stat"><div class="l">Net premium</div><div class="v" id="s_net">-</div></div>
+   <div class="stat"><div class="l">Max profit</div><div class="v pos" id="s_max">-</div></div>
+   <div class="stat"><div class="l">Max loss</div><div class="v neg" id="s_min">-</div></div>
+   <div class="stat"><div class="l">Break-even(s)</div><div class="v" id="s_be" style="font-size:15px">-</div></div>
+   <div class="stat"><div class="l">P&amp;L at spot</div><div class="v" id="s_spot">-</div></div>
+  </div>
+  <div class="note" id="hover">Move the mouse over the graph to read the P&amp;L at any Nifty level.</div>
+ </div>
+</div>
+<script>
+const LOTS = {{ lots|tojson }};
+let chain = null, legs = [], gap = 50, spot = 0, atm = 0, curve = [];
+const fmt = v => (v===null||v===undefined||isNaN(v)) ? "-" : Number(v).toLocaleString("en-IN",{maximumFractionDigits:2});
+
+async function loadExpiries(){
+  const idx = document.getElementById("index").value;
+  document.getElementById("lot").value = LOTS[idx] || 1;
+  const d = await (await fetch("/api/expiries?index="+idx)).json();
+  if(d.error) return alert(d.error);
+  document.getElementById("expiry").innerHTML = d.map(e=>`<option>${e}</option>`).join("");
+  loadChain();
+}
+async function loadChain(){
+  const idx = document.getElementById("index").value, exp = document.getElementById("expiry").value;
+  const live = document.getElementById("src").value==="live";
+  const d = await (await fetch(`/api/chain?index=${idx}&expiry=${exp}` + (live ? "&live=1" : ""))).json();
+  if(d.error) return alert(d.error);
+  chain = d; spot = Number(d.spot);
+  const ks = d.rows.map(r=>r.strike).sort((a,b)=>a-b);
+  gap = Infinity; for(let i=1;i<ks.length;i++){ const g=ks[i]-ks[i-1]; if(g>0&&g<gap) gap=g; } if(!isFinite(gap)) gap=50;
+  // ATM by your rule: smallest |CE close − PE close|
+  let best = Infinity;
+  d.rows.forEach(r=>{ const c=r.ce.close, p=r.pe.close; if(c!=null&&p!=null&&Math.abs(c-p)<best){best=Math.abs(c-p); atm=r.strike;} });
+  document.getElementById("spot").textContent = fmt(spot);
+  document.getElementById("atm").textContent = atm;
+  legs.forEach(l=>l.premium = priceOf(l.type, l.strike) ?? l.premium);
+  render();
+}
+function priceOf(type, k){
+  if(!chain) return null;
+  const r = chain.rows.find(r=>r.strike===Number(k)); if(!r) return null;
+  const v = (type==="CE" ? r.ce : r.pe).close; return v==null ? null : Number(v);
+}
+function addLeg(side="BUY", type="CE", k=null, lots=1){
+  k = k ?? atm;
+  legs.push({side, type, strike:k, lots, premium: priceOf(type,k) ?? 0}); render();
+}
+function preset(n){
+  legs = []; const A = atm, g = gap;
+  if(n==="ls"){ addLeg("BUY","CE",A); addLeg("BUY","PE",A); }
+  if(n==="ss"){ addLeg("SELL","CE",A); addLeg("SELL","PE",A); }
+  if(n==="lg"){ addLeg("BUY","CE",A+2*g); addLeg("BUY","PE",A-2*g); }
+  if(n==="sg"){ addLeg("SELL","CE",A+2*g); addLeg("SELL","PE",A-2*g); }
+  if(n==="bcs"){ addLeg("BUY","CE",A); addLeg("SELL","CE",A+2*g); }
+  if(n==="bps"){ addLeg("BUY","PE",A); addLeg("SELL","PE",A-2*g); }
+  if(n==="ic"){ addLeg("SELL","PE",A-2*g); addLeg("BUY","PE",A-4*g); addLeg("SELL","CE",A+2*g); addLeg("BUY","CE",A+4*g); }
+  if(n==="tri"){ // your Option Triangle corners: common ATM = avg(call,put) rounded UP to strike gap
+    const c = priceOf("CE",A)||0, p = priceOf("PE",A)||0, com = Math.ceil(((c+p)/2)/g)*g;
+    addLeg("SELL","CE",A-com); addLeg("SELL","PE",A+com); }
+  render();
+}
+function strikeOptions(sel){
+  const ks = chain ? chain.rows.map(r=>r.strike) : [sel];
+  if(!ks.includes(Number(sel))) ks.push(Number(sel));
+  return ks.sort((a,b)=>a-b).map(k=>`<option ${k==sel?"selected":""}>${k}</option>`).join("");
+}
+function render(){
+  document.getElementById("legs").innerHTML = legs.map((l,i)=>`<tr>
+    <td><select onchange="legs[${i}].side=this.value;draw()" style="color:${l.side==="BUY"?"#0b6b2b":"#b00020"};font-weight:bold">
+        <option ${l.side==="BUY"?"selected":""}>BUY</option><option ${l.side==="SELL"?"selected":""}>SELL</option></select></td>
+    <td><select onchange="legs[${i}].type=this.value;legs[${i}].premium=priceOf(this.value,legs[${i}].strike)??legs[${i}].premium;render()">
+        <option ${l.type==="CE"?"selected":""}>CE</option><option ${l.type==="PE"?"selected":""}>PE</option></select></td>
+    <td><select onchange="legs[${i}].strike=Number(this.value);legs[${i}].premium=priceOf(legs[${i}].type,this.value)??legs[${i}].premium;render()">${strikeOptions(l.strike)}</select></td>
+    <td><input type="number" min="1" value="${l.lots}" onchange="legs[${i}].lots=Number(this.value);draw()"></td>
+    <td><input type="number" step="0.05" value="${l.premium}" onchange="legs[${i}].premium=Number(this.value);draw()"></td>
+    <td><button class="del" onclick="legs.splice(${i},1);render()">✕</button></td></tr>`).join("");
+  draw();
+}
+
+// ---------- PAYOFF MATHS ----------
+function pnlAt(S){
+  const lot = Number(document.getElementById("lot").value)||1;
+  return legs.reduce((t,l)=>{
+    const val = l.type==="CE" ? Math.max(S-l.strike,0) : Math.max(l.strike-S,0);
+    const sign = l.side==="BUY" ? 1 : -1;
+    return t + sign*(val - l.premium)*l.lots*lot;
+  },0);
+}
+function draw(){
+  const cv = document.getElementById("cv"), dpr = window.devicePixelRatio||1;
+  const W = cv.clientWidth, H = cv.clientHeight; cv.width = W*dpr; cv.height = H*dpr;
+  const g = cv.getContext("2d"); g.scale(dpr,dpr); g.clearRect(0,0,W,H);
+  const set=(id,v,cls)=>{const e=document.getElementById(id); e.textContent=v; if(cls!==undefined) e.className="v "+cls;};
+  if(!legs.length || !spot){ g.fillStyle="#888"; g.font="14px Arial"; g.fillText("Add legs or pick a quick strategy to see the payoff graph.",20,40);
+    ["s_net","s_max","s_min","s_be","s_spot"].forEach(i=>set(i,"-")); return; }
+
+  // price range: ±7% around spot, plus all strikes
+  const ks = legs.map(l=>l.strike);
+  let lo = Math.min(spot*0.93, ...ks.map(k=>k-4*gap)), hi = Math.max(spot*1.07, ...ks.map(k=>k+4*gap));
+  const N = 400; curve = [];
+  for(let i=0;i<=N;i++){ const S = lo+(hi-lo)*i/N; curve.push([S, pnlAt(S)]); }
+  // add the exact strike prices too (that is where max profit / loss happens)
+  ks.forEach(k=>{ if(k>lo&&k<hi) curve.push([k, pnlAt(k)]); }); curve.sort((a,b)=>a[0]-b[0]);
+  let ys = curve.map(p=>p[1]); let ymin = Math.min(...ys,0), ymax = Math.max(...ys,0);
+  const pad = (ymax-ymin)*0.1||1; ymin-=pad; ymax+=pad;
+  const L=70,R=15,T=15,B=35, X=S=>L+(S-lo)/(hi-lo)*(W-L-R), Y=v=>T+(ymax-v)/(ymax-ymin)*(H-T-B);
+
+  // grid + axes labels
+  g.font="11px Arial"; g.fillStyle="#666"; g.strokeStyle="#eee"; g.lineWidth=1;
+  for(let i=0;i<=5;i++){ const v=ymin+(ymax-ymin)*i/5, y=Y(v); g.beginPath(); g.moveTo(L,y); g.lineTo(W-R,y); g.stroke(); g.fillText(fmt(Math.round(v)),5,y+4); }
+  for(let i=0;i<=6;i++){ const S=lo+(hi-lo)*i/6, x=X(S); g.fillText(Math.round(S),x-16,H-12); }
+  // zero line
+  g.strokeStyle="#999"; g.beginPath(); g.moveTo(L,Y(0)); g.lineTo(W-R,Y(0)); g.stroke();
+  // profit (green) / loss (red) areas
+  for(const [col,test] of [["rgba(11,107,43,.18)",v=>v>0],["rgba(176,0,32,.15)",v=>v<0]]){
+    g.fillStyle=col; g.beginPath(); g.moveTo(X(curve[0][0]),Y(0));
+    curve.forEach(([S,v])=>g.lineTo(X(S),Y(test(v)?v:0))); g.lineTo(X(curve[curve.length-1][0]),Y(0)); g.fill();
+  }
+  // payoff line
+  g.strokeStyle="#1f3c88"; g.lineWidth=2.5; g.beginPath(); curve.forEach(([S,v],i)=>i?g.lineTo(X(S),Y(v)):g.moveTo(X(S),Y(v))); g.stroke();
+  // spot line
+  g.strokeStyle="#f7a400"; g.setLineDash([6,4]); g.lineWidth=1.5; g.beginPath(); g.moveTo(X(spot),T); g.lineTo(X(spot),H-B); g.stroke(); g.setLineDash([]);
+  g.fillStyle="#b36b00"; g.fillText("Spot "+fmt(spot),X(spot)+4,T+12);
+
+  // break-evens (where P&L crosses zero)
+  const bes=[]; for(let i=1;i<curve.length;i++){ const [s0,v0]=curve[i-1],[s1,v1]=curve[i];
+    if((v0<0&&v1>=0)||(v0>0&&v1<=0)){ const be=s0+(s1-s0)*(-v0)/(v1-v0); bes.push(be);
+      g.fillStyle="#7b2cbf"; g.beginPath(); g.arc(X(be),Y(0),5,0,7); g.fill(); g.fillText(Math.round(be),X(be)-14,Y(0)-9); } }
+
+  // stats (slope at the edges tells if profit / loss keeps growing = unlimited)
+  const lot = Number(document.getElementById("lot").value)||1;
+  const net = legs.reduce((t,l)=>t+(l.side==="SELL"?1:-1)*l.premium*l.lots*lot,0);
+  const M = ys.length-1, slopeL = ys[1]-ys[0], slopeR = ys[M]-ys[M-1];
+  const mx = Math.max(...ys), mn = Math.min(...ys);
+  set("s_net", (net>=0?"Credit ":"Debit ")+fmt(Math.abs(net)), net>=0?"pos":"neg");
+  set("s_max", (slopeL<-1e-9||slopeR>1e-9) ? "Unlimited" : fmt(mx), "pos");
+  set("s_min", (slopeL>1e-9||slopeR<-1e-9) ? "Unlimited" : fmt(mn), "neg");
+  set("s_be", bes.length ? bes.map(b=>Math.round(b)).join(" / ") : "none");
+  const ps = pnlAt(spot); set("s_spot", fmt(ps), ps>=0?"pos":"neg");
+
+  cv.onmousemove = e=>{ const r=cv.getBoundingClientRect(), S=lo+(e.clientX-r.left-L)/(W-L-R)*(hi-lo);
+    if(S>=lo&&S<=hi) document.getElementById("hover").innerHTML = `At Nifty <b>${Math.round(S)}</b> on expiry: P&amp;L <b class="${pnlAt(S)>=0?"pos":"neg"}">${fmt(pnlAt(S))}</b>`; };
+}
+async function takePaper(){
+  if(!legs.length) return alert("Add at least one leg first.");
+  const body = {index: document.getElementById("index").value, expiry: document.getElementById("expiry").value,
+                lot: Number(document.getElementById("lot").value)||1, legs, note: document.getElementById("pnote").value};
+  const r = await (await fetch("/api/paper/open",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)})).json();
+  document.getElementById("pmsg").innerHTML = r.error ? r.error : `Saved as paper trade #${r.id%100000}. <a href="/ledger">Open the ledger &rarr;</a>`;
+  if(!r.error) document.getElementById("pnote").value = "";
+}
+document.getElementById("index").onchange = loadExpiries;
+document.getElementById("expiry").onchange = loadChain;
+document.getElementById("src").onchange = loadChain;
+document.getElementById("lot").onchange = draw;
+window.onresize = draw;
+loadExpiries();
+</script></body></html>

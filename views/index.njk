@@ -1,0 +1,415 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Option Chain</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+  body{font-family:Arial,Helvetica,sans-serif;margin:0;background:#f4f6f9;color:#222}
+  header{background:#1f3c88;color:#fff;padding:12px 20px;display:flex;flex-wrap:wrap;gap:16px;align-items:center}
+  header h1{font-size:20px;margin:0 20px 0 0}
+  select,button{padding:6px 10px;font-size:14px;border-radius:4px;border:1px solid #ccc}
+  button{background:#f7a400;border:none;color:#fff;cursor:pointer;font-weight:bold}
+  .info{padding:8px 20px;font-size:14px;display:flex;gap:24px;flex-wrap:wrap}
+  .demo{background:#fff3cd;color:#7a5a00;padding:6px 20px;font-size:13px}
+  .wrap{overflow-x:auto;padding:0 20px 20px}
+  table{border-collapse:collapse;width:100%;background:#fff;font-size:13px;min-width:1000px}
+  th,td{border:1px solid #dde2ea;padding:6px 8px;text-align:right}
+  thead th{background:#e9eef6;position:sticky;top:0}
+  th.side{background:#1f3c88;color:#fff;text-align:center;font-size:14px}
+  td.strike,th.strike{text-align:center;font-weight:bold;background:#f0f0f0}
+  td.itm{background:#fffbe6}          /* in-the-money options shaded, like NSE */
+  tr.atm td{border-top:3px solid #1f3c88;border-bottom:3px solid #1f3c88;background:#dce6fb !important;font-weight:bold}
+  tr.atm td.strike{background:#1f3c88 !important;color:#fff}
+  /* Intrinsic / extrinsic columns get their own colour so they stand out */
+  th.calc{background:#dff3e4}
+  td.iv{color:#0b6b2b;font-weight:bold}
+  td.ev{color:#8a4b00;font-weight:bold}
+  td.neg{color:#b00020}               /* negative extrinsic = premium below intrinsic */
+  .note{padding:0 20px 8px;font-size:12px;color:#555}
+  /* ---------- OPTION TRIANGLE CARD ---------- */
+  .tri{margin:0 20px 16px;background:#0d1b3e;color:#fff;border-radius:10px;padding:16px;display:flex;flex-wrap:wrap;gap:16px;align-items:center}
+  .tri h2{width:100%;margin:0;text-align:center;font-size:20px;letter-spacing:1px}
+  .tri h2 span{color:#f7a400}
+  .tri svg{flex:1 1 520px;max-width:640px;height:auto}
+  .tri .side{flex:0 1 230px;display:flex;flex-direction:column;gap:10px}
+  .tri .box{background:#16264f;border:1px solid #2d4280;border-radius:8px;padding:8px 12px;font-size:13px}
+  .tri .box b{display:block;font-size:18px;margin-top:2px}
+  /* the two triangle cards sit SIDE BY SIDE (they stack on narrow screens) */
+  .tris{display:flex;flex-wrap:wrap;gap:16px;margin:4px 20px 20px}
+  .tris .tri{flex:1 1 560px;margin:0}
+  .tris .tri svg{flex:1 1 100%;max-width:none}
+  .tris .tri .side{flex:1 1 100%;display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+  /* ---------- 3 SMALL CARDS: spot / future / synthetic ---------- */
+  .cards{display:flex;flex-wrap:wrap;gap:12px;margin:0 20px 12px}
+  .card{flex:1 1 220px;background:#fff;border:1px solid #dde2ea;border-left:6px solid #1f3c88;border-radius:8px;padding:10px 14px}
+  .card .lbl{font-size:12px;color:#555;text-transform:uppercase;letter-spacing:.5px}
+  .card .val{font-size:26px;font-weight:bold;margin:2px 0}
+  .card .sub{font-size:12px;color:#444}
+  .card.fut{border-left-color:#f7a400} .card.syn{border-left-color:#0b6b2b}
+  .card.bep{border-left-color:#7b2cbf;flex:1 1 260px}
+  .beptbl{border-collapse:collapse;min-width:0;width:100%;margin:4px 0;font-size:15px}
+  .beptbl td{border:none;padding:2px 0;text-align:left}
+  .beptbl td+td{text-align:right;font-weight:bold;font-size:18px;color:#7b2cbf}
+  .ok{color:#0b6b2b;font-weight:bold} .bad{color:#b00020;font-weight:bold}
+  .frozen{margin:0 20px 8px;padding:8px 12px;background:#1f3c88;color:#fff;font-weight:bold;border-radius:4px;font-size:13px}
+  /* CONTROL STRIKE = purple */
+  tr.ctrl td{background:#efe3fb !important}
+  tr.ctrl td.strike{background:#7b2cbf !important;color:#fff}
+  tr.ctrl.atm td.strike{background:linear-gradient(90deg,#1f3c88 50%,#7b2cbf 50%) !important}
+  .tag{font-size:10px;display:block;font-weight:normal}
+  th.bephd{background:#7b2cbf;color:#fff;text-align:center}
+  th.bepc,td.bepc{text-align:center;background:#f5effc;color:#5b21b6;font-weight:bold}
+  td.bepc.mid{background:#ece0fa}
+  th.synl,td.synl{text-align:center;background:#fdecec;color:#9f1239;font-weight:bold}
+  th.synh,td.synh{text-align:center;background:#eef2ff;color:#3730a3;font-weight:bold}
+  th.syn,td.syn{text-align:center;background:#e8f7ee;color:#0b6b2b;font-weight:bold}
+  /* ITM / ATM / OTM badges */
+  th.mn,td.mn{text-align:center}
+  .b{display:inline-block;min-width:34px;padding:2px 6px;border-radius:10px;font-size:11px;font-weight:bold;color:#fff}
+  .b.ITM{background:#0b6b2b} .b.ATM{background:#1f3c88} .b.OTM{background:#9aa3b0}
+  #err{color:#b00020;padding:0 20px}
+  /* tab bar */
+  .tabs{display:flex;gap:4px;background:#16306e;padding:0 20px}
+  .tabs a{color:#cdd6f0;text-decoration:none;padding:10px 18px;font-weight:bold;font-size:14px;border-bottom:3px solid transparent}
+  .tabs a.on{color:#fff;border-bottom-color:#f7a400;background:#1f3c88}
+  .live{margin:0 20px 8px;padding:8px 12px;background:#0b6b2b;color:#fff;font-weight:bold;border-radius:4px;font-size:13px}
+</style></head>
+<body>
+<header>
+  <h1>Option Chain{% if mode=='live' %} <span style="color:#4ade80">● LIVE</span>{% endif %}</h1>
+  <label>Index <select id="index">{% for i in indices %}<option {% if i==default %}selected{% endif %}>{{i}}</option>{% endfor %}</select></label>
+  <label>Expiry <select id="expiry"></select></label>
+  <label>Premium <select id="premium">
+    <option value="ltp" {% if premium=='ltp' %}selected{% endif %}>{{ 'LTP (live)' if mode=='live' else 'Close (NSE official EOD)' }}</option>
+    <option value="prev" {% if premium=='prev' %}selected{% endif %}>Prev Close</option>
+  </select></label>
+  <button onclick="loadChain()">Refresh</button>
+  <label><input type="checkbox" id="auto" checked> Auto-refresh every {{refresh}}s</label>
+  <a href="/settings" style="margin-left:auto;color:#fff;font-weight:bold">&#9881; Broker settings ({{broker_name}})</a>
+</header>
+<nav class="tabs">
+  <a href="/" class="{{ 'on' if mode=='eod' else '' }}">End of Day</a>
+  <a href="/live" class="{{ 'on' if mode=='live' else '' }}">Live Market</a>
+  <a href="/strategy" class="{{ 'on' if mode=='strategy' else '' }}">Strategy Payoff</a>
+  <a href="/ledger">Paper Trade Ledger</a>
+<a href="/logout" style="margin-left:auto">Log out</a></nav>
+{% if demo %}<div class="demo">Broker not connected yet (open "Broker settings"): showing saved EOD files from the "eod_data" folder if any, otherwise made-up demo numbers. Pick your broker and enter your API details in "Broker settings" to fetch real data yourself.</div>{% endif %}
+<div class="info"><span>Underlying: <b id="spot">-</b></span><span>ATM strike: <b id="atm" style="color:#1f3c88">-</b></span><span>Synthetic future (ATM): <b id="synatm" style="color:#0b6b2b">-</b></span><span>Control strike(s): <b id="ctrl" style="color:#7b2cbf">-</b></span><span>Updated: <b id="time">-</b></span></div>
+<div id="frozen" class="frozen" style="display:none"></div>
+<div class="cards">
+  <div class="card"><div class="lbl"><span class="iname">NIFTY</span> Spot</div><div class="val" id="c_spot">-</div><div class="sub">Index closing value</div></div>
+  <div class="card fut"><div class="lbl"><span class="iname">NIFTY</span> Future</div><div class="val" id="c_fut">-</div><div class="sub" id="c_futsub">-</div></div>
+  <div class="card syn"><div class="lbl">Synthetic Future (ATM)</div><div class="val" id="c_syn">-</div><div class="sub" id="c_synsub">-</div></div>
+  <div class="card bep"><div class="lbl">Break-Even Points (ATM <span id="c_bepk">-</span>)</div>
+    <table class="beptbl">
+      <tr><td>High based</td><td id="c_beph">-</td></tr>
+      <tr><td>Middle based</td><td id="c_bepm">-</td></tr>
+      <tr><td>Low based</td><td id="c_bepl">-</td></tr>
+    </table>
+    <div class="sub">High / Low = [(ATM + Call) + (ATM − Put)] ÷ 2 using Highs / Lows. &nbsp;Middle = (High BEP + Low BEP) ÷ 2</div></div>
+</div>
+<div class="note">Intrinsic = (higher of Call / Put premium) − (lower one), shown on the higher side; the other side is 0. &nbsp;
+Extrinsic = Premium − Intrinsic. &nbsp; Premium = Close (NSE official closing price for frozen EOD data) or Prev Close, as picked above. &nbsp;
+ATM = strike with the smallest gap between Call and Put premium (highlighted in blue). &nbsp;
+Control strike = |Call High − Put High| ≤ ₹{{ctrl}} AND |Call Low − Put Low| ≤ ₹{{ctrl}} (highlighted in purple). &nbsp;
+Synthetic future: Call side = Strike + Call intrinsic &nbsp;|&nbsp; Put side = Strike − Put intrinsic. &nbsp;
+Synthetic future HIGH: if Call High &gt; Put Low → Call side = Strike + (Call High − Put Low), else Put side = Strike − (Put Low − Call High). &nbsp;
+Synthetic future LOW: if Put High &gt; Call Low → Put side = Strike − (Put High − Call Low), else Call side = Strike + (Call Low − Put High).</div>
+<div id="err"></div>
+
+<div class="wrap"><table>
+  <thead>
+    <tr><th class="side" colspan="10">CALLS</th><th class="strike"></th><th class="bephd" colspan="3">BREAK-EVEN</th><th class="side" colspan="10">PUTS</th></tr>
+    <tr><th>Prev Close</th><th>High</th><th>Low</th><th>Close</th><th class="calc">Intrinsic</th><th class="calc">Extrinsic</th><th class="syn">Synthetic<br>Future</th><th class="synh">Synthetic<br>Future High</th><th class="synl">Synthetic<br>Future Low</th><th class="mn">ITM / ATM<br>/ OTM</th>
+        <th class="strike">STRIKE</th><th class="bepc">High<br>BEP</th><th class="bepc">Mid<br>BEP</th><th class="bepc">Low<br>BEP</th>
+        <th class="mn">ITM / ATM<br>/ OTM</th><th class="synl">Synthetic<br>Future Low</th><th class="synh">Synthetic<br>Future High</th><th class="syn">Synthetic<br>Future</th><th class="calc">Extrinsic</th><th class="calc">Intrinsic</th><th>Close</th><th>Low</th><th>High</th><th>Prev Close</th></tr>
+  </thead>
+  <tbody id="rows"></tbody>
+</table></div>
+<div class="tris">
+<div class="tri" id="t_tri">
+  <h2><span id="t_name" style="color:#fff">NIFTY</span> <span>OPTION TRIANGLE SETUP</span></h2>
+  <svg id="t_svg" viewBox="0 0 640 400"></svg>
+  <div class="side">
+    <div class="box">Nifty Close / Top (Synthetic)<b id="t_pc">-</b></div>
+    <div class="box">ATM Strike (close-difference)<b id="t_atm">-</b></div>
+    <div class="box">ATM Call Price<b id="t_cp" style="color:#4ade80">-</b></div>
+    <div class="box">ATM Put Price<b id="t_pp" style="color:#f87171">-</b></div>
+    <div class="box">Strike Gap (rounding step)<b id="t_gap">-</b></div>
+    <div class="box">Common ATM = avg of Call &amp; Put, rounded up<b id="t_com" style="color:#f7a400">-</b></div>
+  </div>
+</div>
+<div class="tri" id="w_tri">
+  <h2><span id="w_name" style="color:#fff">NIFTY</span> <span>WIDE RANGE TRIANGLE</span></h2>
+  <svg id="w_svg" viewBox="0 0 640 400"></svg>
+  <div class="side">
+    <div class="box">Nifty Close / Top (Synthetic)<b id="w_pc">-</b></div>
+    <div class="box">ATM Strike (close-difference)<b id="w_atm">-</b></div>
+    <div class="box">ATM Call Price<b id="w_cp" style="color:#4ade80">-</b></div>
+    <div class="box">ATM Put Price<b id="w_pp" style="color:#f87171">-</b></div>
+    <div class="box">Strike Gap (rounding step)<b id="w_gap">-</b></div>
+    <div class="box">Common ATM = Call + Put, nearest strike<b id="w_com" style="color:#f7a400">-</b></div>
+  </div>
+</div>
+</div>
+
+<script>
+const fmt = v => (v===null||v===undefined||v==="") ? "-" : Number(v).toFixed(2);
+const err = m => document.getElementById("err").textContent = m || "";
+
+async function loadExpiries(){
+  const idx = document.getElementById("index").value;
+  const r = await fetch("/api/expiries?index="+idx); const d = await r.json();
+  if(d.error){ err(d.error); return; }
+  document.getElementById("expiry").innerHTML = d.map(e=>`<option>${e}</option>`).join("");
+  loadChain();
+}
+
+const MODE = "{{mode}}";     // "eod" = End of Day tab, "live" = Live Market tab
+async function loadChain(){
+  const idx = document.getElementById("index").value, exp = document.getElementById("expiry").value;
+  if(!exp) return;
+  const r = await fetch(`/api/chain?index=${idx}&expiry=${exp}` + (MODE==="live" ? "&live=1" : "")); const d = await r.json();
+  if(d.error){ err(d.error); return; } err("");
+  document.getElementById("spot").textContent = fmt(d.spot);
+  // ---- FROZEN END-OF-DAY banner ----
+  const fz = document.getElementById("frozen"), auto = document.getElementById("auto");
+  if (d.frozen){
+    fz.style.display = "block";
+    fz.textContent = `FROZEN END-OF-DAY DATA  |  Trading day: ${d.trade_date}  |  Expiry: ${d.expiry}  |  Closes: ${d.close_type==="official" ? "NSE OFFICIAL closing price" : "last traded price"}  |  Saved: ${d.saved_at}`;
+    auto.checked = false; auto.disabled = true;          // frozen data never auto-refreshes
+    document.getElementById("time").textContent = d.saved_at;
+  } else {
+    fz.style.display = d.note ? "block" : "none"; fz.textContent = d.note || "";
+    fz.className = MODE==="live" ? "live" : "frozen";
+    auto.disabled = false;
+    document.getElementById("time").textContent = new Date().toLocaleTimeString();
+  }
+
+  // ---- INTRINSIC / EXTRINSIC CALCULATION (your formula) ----
+  // At each strike:
+  //   1. Compare the call premium and the put premium.
+  //   2. Intrinsic = higher premium − lower premium.
+  //      It goes in the column of the side with the HIGHER premium; the other side gets 0.
+  //   3. Extrinsic = that side's premium − its intrinsic.
+  // Premium = Close (LTP) by default, or Prev Close if picked in the dropdown.
+  const usePrev = document.getElementById("premium").value === "prev";
+  const prem = o => { const v = usePrev ? o.prev_close : o.close; return (v===null||v===undefined) ? null : Number(v); };
+  function yourFormula(row){
+    const c = prem(row.ce), p = prem(row.pe);
+    if (c===null || p===null) return {cv:{iv:null,ev:null}, pv:{iv:null,ev:null}};
+    const diff = Math.abs(c - p);                 // higher − lower
+    const civ = c >= p ? diff : 0;                // call side is higher -> intrinsic here
+    const piv = p >  c ? diff : 0;                // put side is higher  -> intrinsic here
+    return {cv:{iv:civ, ev:c - civ}, pv:{iv:piv, ev:p - piv}};
+  }
+
+  // ---- AT THE MONEY (your method) ----
+  // ATM = the strike where the gap between call premium and put premium is the SMALLEST.
+  let atm = null, bestGap = Infinity;
+  d.rows.forEach(row=>{
+    const c = prem(row.ce), p = prem(row.pe);
+    if (c===null || p===null) return;
+    const gap = Math.abs(c - p);
+    if (gap < bestGap){ bestGap = gap; atm = row.strike; }
+  });
+  document.getElementById("atm").textContent = atm===null ? "-" : `${atm}  (call−put gap ${fmt(bestGap)})`;
+
+  // ---- SYNTHETIC FUTURE (your method) ----
+  // Intrinsic on CALL side -> Strike + call intrinsic
+  // Intrinsic on PUT side  -> Strike − put intrinsic
+  // (if neither has intrinsic, it is just the strike)
+  function syn(strike, cv, pv){
+    if (cv.iv===null || pv.iv===null) return null;
+    if (cv.iv > 0) return strike + cv.iv;
+    if (pv.iv > 0) return strike - pv.iv;
+    return strike;
+  }
+  const atmRow = d.rows.find(r=>r.strike===atm);
+  drawTriangle(d, atm, atmRow, prem, "t_", false);   // normal triangle
+  drawTriangle(d, atm, atmRow, prem, "w_", true);    // wide range triangle
+  if (atmRow){ const f = yourFormula(atmRow); document.getElementById("synatm").textContent = fmt(syn(atm, f.cv, f.pv)); }
+  else document.getElementById("synatm").textContent = "-";
+
+  // ---- 3 SMALL CARDS ----
+  fillCards(d, atm, atmRow);
+
+  // ---- CONTROL STRIKE (your method) ----
+  // |Call High − Put High| <= limit  AND  |Call Low − Put Low| <= limit
+  const CTRL = {{ctrl}};
+  const isCtrl = row => {
+    const ch=row.ce.high, ph=row.pe.high, cl=row.ce.low, pl=row.pe.low;
+    if ([ch,ph,cl,pl].some(v=>v===null||v===undefined)) return false;
+    return Math.abs(ch-ph) <= CTRL && Math.abs(cl-pl) <= CTRL;
+  };
+  const ctrlList = d.rows.filter(isCtrl).map(r=>r.strike);
+  document.getElementById("ctrl").textContent = ctrlList.length ? ctrlList.join(", ") : "none";
+
+  // Shading: calls below the ATM strike and puts above it are "in the money"
+  document.getElementById("rows").innerHTML = d.rows.map(row=>{
+    const ctl = isCtrl(row), isAtm = row.strike===atm;
+    const tag = (isAtm&&ctl) ? '<span class="tag">ATM + CONTROL</span>' : ctl ? '<span class="tag">CONTROL</span>' : isAtm ? '<span class="tag">ATM</span>' : '';
+    const c=row.ce, p=row.pe;
+    const ci = atm!==null && row.strike<atm ? "itm" : "", pi = atm!==null && row.strike>atm ? "itm" : "";
+
+    // ---- ITM / ATM / OTM label (based on YOUR ATM strike) ----
+    // Call: below ATM = ITM, above ATM = OTM.   Put: above ATM = ITM, below ATM = OTM.
+    const callMoney = atm===null ? "" : row.strike===atm ? "ATM" : row.strike<atm ? "ITM" : "OTM";
+    const putMoney  = atm===null ? "" : row.strike===atm ? "ATM" : row.strike>atm ? "ITM" : "OTM";
+    const badge = m => m ? `<span class="b ${m}">${m}</span>` : "";
+
+    // ---- SYNTHETIC FUTURE HIGH (your method) ----
+    // Call High > Put Low  -> CALL side: Strike + (Call High − Put Low)
+    // otherwise            -> PUT side : Strike − (Put Low − Call High)
+    const sh = {call:null, put:null};
+    if ([c.high, p.low].every(v=>v!==null && v!==undefined)){
+      if (c.high > p.low) sh.call = row.strike + (c.high - p.low);
+      else                sh.put  = row.strike - (p.low - c.high);
+    }
+
+    // ---- BREAK-EVEN POINTS for THIS strike (same logic as the ATM card) ----
+    // High = [(Strike + Call High) + (Strike − Put High)] ÷ 2
+    // Low  = [(Strike + Call Low)  + (Strike − Put Low)]  ÷ 2
+    // Mid  = (High + Low) ÷ 2
+    const bepOf = (cv, pv) => (cv==null||pv==null) ? null : ((row.strike + Number(cv)) + (row.strike - Number(pv))) / 2;
+    const rb = {h: bepOf(c.high, p.high), l: bepOf(c.low, p.low)};
+    rb.m = (rb.h==null||rb.l==null) ? null : (rb.h + rb.l) / 2;
+
+    // ---- SYNTHETIC FUTURE LOW (your method) ----
+    // Put High > Call Low  -> PUT side : Strike − (Put High − Call Low)
+    // otherwise            -> CALL side: Strike + (Call Low − Put High)
+    const sl = {call:null, put:null};
+    if ([p.high, c.low].every(v=>v!==null && v!==undefined)){
+      if (p.high > c.low) sl.put  = row.strike - (p.high - c.low);
+      else                sl.call = row.strike + (c.low - p.high);
+    }
+    const {cv, pv} = yourFormula(row);
+    const evCls = v => "ev" + (v!==null && v<0 ? " neg" : "");
+    return `<tr class="${isAtm?'atm':''} ${ctl?'ctrl':''}">
+      <td class="${ci}">${fmt(c.prev_close)}</td><td class="${ci}">${fmt(c.high)}</td>
+      <td class="${ci}">${fmt(c.low)}</td><td class="${ci}"><b>${fmt(c.close)}</b></td>
+      <td class="${ci} iv">${fmt(cv.iv)}</td><td class="${ci} ${evCls(cv.ev)}">${fmt(cv.ev)}</td>
+      <!-- Synthetic future shown ONLY when that side has intrinsic value; otherwise blank -->
+      <td class="syn">${cv.iv>0 ? fmt(row.strike + cv.iv) : ""}</td>
+      <td class="synh">${sh.call!==null ? fmt(sh.call) : ""}</td>
+      <td class="synl">${sl.call!==null ? fmt(sl.call) : ""}</td>
+      <td class="mn">${badge(callMoney)}</td>
+      <td class="strike">${row.strike}${tag}</td>
+      <td class="bepc">${fmt(rb.h)}</td><td class="bepc mid">${fmt(rb.m)}</td><td class="bepc">${fmt(rb.l)}</td>
+      <td class="mn">${badge(putMoney)}</td>
+      <td class="synl">${sl.put!==null ? fmt(sl.put) : ""}</td>
+      <td class="synh">${sh.put!==null ? fmt(sh.put) : ""}</td>
+      <td class="syn">${pv.iv>0 ? fmt(row.strike - pv.iv) : ""}</td>
+      <td class="${pi} ${evCls(pv.ev)}">${fmt(pv.ev)}</td><td class="${pi} iv">${fmt(pv.iv)}</td>
+      <td class="${pi}"><b>${fmt(p.close)}</b></td><td class="${pi}">${fmt(p.low)}</td>
+      <td class="${pi}">${fmt(p.high)}</td><td class="${pi}">${fmt(p.prev_close)}</td></tr>`;
+  }).join("");
+}
+
+// ================= 3 SMALL CARDS =================
+// Card 1: index spot.  Card 2: current-month futures.  Card 3: synthetic future at ATM
+// (ATM strike + ATM call close − ATM put close) and its gap from the real futures price.
+function fillCards(d, atm, row){
+  const set=(id,v)=>document.getElementById(id).innerHTML=v;
+  document.querySelectorAll(".iname").forEach(e=>e.textContent=document.getElementById("index").value);
+  set("c_spot", fmt(d.spot));
+  set("c_fut", d.future ? fmt(d.future) : "-");
+  set("c_futsub", d.future ? `Expiry ${d.future_expiry||"-"} &nbsp;|&nbsp; Premium over spot: ${fmt(d.future-d.spot)}` : "Futures price not available");
+  if(!row){ set("c_syn","-"); set("c_synsub","-"); return; }
+
+  // ---- BREAK-EVEN POINTS at the ATM strike (your method) ----
+  // High   BEP = [(ATM + Call High)  + (ATM − Put High)]  ÷ 2
+  // Low    BEP = [(ATM + Call Low)   + (ATM − Put Low)]   ÷ 2
+  // Middle BEP = (High BEP + Low BEP) ÷ 2
+  const bep = (cv, pv) => (cv==null||pv==null) ? null : ((atm + Number(cv)) + (atm - Number(pv))) / 2;
+  const bH = bep(row.ce.high, row.pe.high), bL = bep(row.ce.low, row.pe.low);
+  const bM = (bH==null||bL==null) ? null : (bH + bL) / 2;
+  set("c_bepk", atm);
+  set("c_beph", fmt(bH));
+  set("c_bepm", fmt(bM));
+  set("c_bepl", fmt(bL));
+  const syn = atm + Number(row.ce.close) - Number(row.pe.close);
+  set("c_syn", fmt(syn));
+  if(!d.future){ set("c_synsub", `Options expiry ${d.expiry||""}`); return; }
+  const gap = syn - d.future, TOL = {{tol}};
+  const sameExp = !d.future_expiry || !d.expiry || d.future_expiry===d.expiry;
+  let txt = `Gap vs future: <b>${gap>=0?"+":""}${fmt(gap)}</b> &nbsp; ` +
+            (Math.abs(gap) < TOL ? `<span class="ok">✔ within ₹${TOL}</span>` : `<span class="bad">✘ more than ₹${TOL}</span>`);
+  if(!sameExp) txt += `<br><span class="bad">Options expire ${d.expiry}, futures expire ${d.future_expiry}: pick expiry ${d.future_expiry} for a like-for-like check.</span>`;
+  set("c_synsub", txt);
+}
+
+// ================= OPTION TRIANGLE =================
+// Top        = ATM strike + ATM call price − ATM put price   (synthetic future)
+// Common ATM = NORMAL: average of ATM call & put, rounded UP to the next STRIKE GAP
+//              WIDE  : ATM call + put, rounded to the NEAREST strike gap
+//              (strike gap found automatically from the chain: NIFTY 50, BANKNIFTY 100 ...)
+// Left base  = CALL at (ATM strike − Common ATM)
+// Right base = PUT  at (ATM strike + Common ATM)
+// Left side  = Top − Left strike;  Right side = Right strike − Top;  Base = 2 × Common ATM
+function drawTriangle(d, atm, row, prem, P, wide){
+  const svg = document.getElementById(P+"svg");
+  const set = (id,v)=>document.getElementById(P+id).textContent=v;
+  if(!row || prem(row.ce)===null || prem(row.pe)===null){ svg.innerHTML=""; return; }
+  const cp = prem(row.ce), pp = prem(row.pe);
+  const top = atm + cp - pp;
+  // Strike gap = smallest distance between neighbouring strikes in this chain
+  let STEP = {{triround}};
+  if (!STEP){
+    const ks = d.rows.map(r=>r.strike).sort((a,b)=>a-b);
+    STEP = Infinity;
+    for (let i=1;i<ks.length;i++){ const g = ks[i]-ks[i-1]; if (g>0 && g<STEP) STEP = g; }
+    if (!isFinite(STEP)) STEP = 50;
+  }
+  set("gap", STEP); set("name", document.getElementById("index").value);
+  // NORMAL: average of call & put, rounded UP to the strike gap
+  // WIDE  : call + put added together, rounded to the NEAREST strike gap
+  const common = wide ? Math.round((cp+pp)/STEP)*STEP
+                      : Math.ceil(((cp+pp)/2)/STEP)*STEP;
+  const lStrike = atm - common, rStrike = atm + common;
+  const lSide = top - lStrike, rSide = rStrike - top;
+  // Close price of the CALL at the left corner and the PUT at the right corner
+  const lRow = d.rows.find(r=>r.strike===lStrike), rRow = d.rows.find(r=>r.strike===rStrike);
+  const lClose = lRow ? prem(lRow.ce) : null, rClose = rRow ? prem(rRow.pe) : null;
+  set("pc", `${fmt(d.spot)} / ${fmt(top)}`); set("atm", atm);
+  set("cp", fmt(cp)); set("pp", fmt(pp)); set("com", common);
+
+  const r0 = v => Math.round(v*100)/100;
+  svg.innerHTML = `
+   <defs><filter id="${P}g"><feGaussianBlur stdDeviation="3" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter></defs>
+   <polygon points="320,60 90,320 550,320" fill="none" stroke="#fff" stroke-width="4" filter="url(#${P}g)"/>
+   <circle cx="320" cy="60" r="9" fill="#4ade80"/><circle cx="90" cy="320" r="9" fill="#ef4444"/><circle cx="550" cy="320" r="9" fill="#ef4444"/>
+   <!-- top -->
+   <rect x="260" y="8" width="120" height="34" rx="6" fill="#14532d" stroke="#4ade80" stroke-width="2"/>
+   <text x="320" y="32" text-anchor="middle" font-size="20" font-weight="bold" fill="#fff">${fmt(top)}</text>
+   <!-- centre info -->
+   <rect x="250" y="120" width="140" height="26" rx="5" fill="#14532d" stroke="#4ade80"/>
+   <text x="320" y="138" text-anchor="middle" font-size="14" font-weight="bold" fill="#fff">${atm} STRIKE</text>
+   <text x="320" y="166" text-anchor="middle" font-size="13" fill="#fff">CALL PRICE : <tspan fill="#4ade80" font-weight="bold">${fmt(cp)}</tspan></text>
+   <text x="320" y="186" text-anchor="middle" font-size="13" fill="#fff">PUT PRICE : <tspan fill="#f87171" font-weight="bold">${fmt(pp)}</tspan></text>
+   <rect x="255" y="200" width="130" height="62" rx="8" fill="#f7c600"/>
+   <text x="320" y="220" text-anchor="middle" font-size="13" font-weight="bold" fill="#111">COMMON ATM</text>
+   <text x="320" y="252" text-anchor="middle" font-size="28" font-weight="bold" fill="#111">${common}</text>
+   <!-- side values -->
+   <g transform="translate(110,175)"><rect x="-70" y="-30" width="140" height="60" rx="7" fill="#14532d" stroke="#4ade80" stroke-width="2"/>
+     <text y="-5" text-anchor="middle" font-size="20" font-weight="bold" fill="#4ade80">${fmt(r0(lSide))}</text>
+     <text y="18" text-anchor="middle" font-size="12" fill="#fff">${lStrike} CE Close: <tspan font-weight="bold" fill="#4ade80">${fmt(lClose)}</tspan></text></g>
+   <g transform="translate(530,175)"><rect x="-70" y="-30" width="140" height="60" rx="7" fill="#7f1d1d" stroke="#ef4444" stroke-width="2"/>
+     <text y="-5" text-anchor="middle" font-size="20" font-weight="bold" fill="#f87171">${fmt(r0(rSide))}</text>
+     <text y="18" text-anchor="middle" font-size="12" fill="#fff">${rStrike} PE Close: <tspan font-weight="bold" fill="#f87171">${fmt(rClose)}</tspan></text></g>
+   <!-- base corners -->
+   <rect x="20" y="340" width="140" height="34" rx="6" fill="#1a1a1a" stroke="#ef4444" stroke-width="2"/>
+   <text x="90" y="363" text-anchor="middle" font-size="16" font-weight="bold" fill="#f87171">${lStrike} CALL</text>
+   <rect x="480" y="340" width="140" height="34" rx="6" fill="#1a1a1a" stroke="#ef4444" stroke-width="2"/>
+   <text x="550" y="363" text-anchor="middle" font-size="16" font-weight="bold" fill="#f87171">${rStrike} PUT</text>
+   <!-- base width -->
+   <line x1="170" y1="357" x2="270" y2="357" stroke="#fff" stroke-dasharray="5,4"/><line x1="370" y1="357" x2="470" y2="357" stroke="#fff" stroke-dasharray="5,4"/>
+   <rect x="275" y="340" width="90" height="34" rx="6" fill="#f7c600"/>
+   <text x="320" y="364" text-anchor="middle" font-size="20" font-weight="bold" fill="#111">${2*common}</text>`;
+}
+
+document.getElementById("index").onchange = loadExpiries;
+document.getElementById("expiry").onchange = loadChain;
+document.getElementById("premium").onchange = loadChain;
+setInterval(()=>{ if(document.getElementById("auto").checked) loadChain(); }, {{refresh}}*1000);
+loadExpiries();
+</script>
+</body></html>
