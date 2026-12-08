@@ -1,0 +1,54 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Snap of Option Charts</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+ body{font-family:Arial,Helvetica,sans-serif;margin:0;background:#f4f6f9;color:#222}
+ header{background:#1f3c88;color:#fff;padding:12px 20px;display:flex;gap:14px;align-items:center;flex-wrap:wrap}
+ header h1{font-size:20px;margin:0}
+ select{padding:6px 8px;font-size:14px;border-radius:4px;border:1px solid #ccc}
+ .tabs{display:flex;gap:4px;background:#16306e;padding:0 20px;flex-wrap:wrap}
+ .tabs a{color:#cdd6f0;text-decoration:none;padding:10px 18px;font-weight:bold;font-size:14px;border-bottom:3px solid transparent}
+ .tabs a.on{color:#fff;border-bottom-color:#f7a400;background:#1f3c88}
+ .wrap{padding:14px 20px}
+ .note{font-size:13px;color:#555;margin-bottom:12px}
+ .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:14px}
+ .snap{background:#fff;border:1px solid #dde2ea;border-radius:8px;overflow:hidden}
+ .snap .img{height:200px;overflow:hidden;background:#e9eef6;display:block}
+ .snap img{width:100%;display:block}
+ .snap .meta{padding:10px 12px;font-size:13px;display:flex;justify-content:space-between;align-items:center;gap:8px}
+ .snap .meta b{font-size:15px;color:#1f3c88}
+ .snap a.dl{font-size:12px;color:#1f3c88;font-weight:bold;text-decoration:none;white-space:nowrap}
+ .empty{background:#fff;border:1px dashed #c7d2ea;border-radius:8px;padding:30px;text-align:center;color:#555}
+</style></head><body>
+<header><h1>Snap of Option Charts</h1>
+ <label>Index <select id="fi"><option value="">All</option></select></label>
+ <label>Expiry <select id="fe"><option value="">All</option></select></label>
+ <a href="/settings" style="margin-left:auto;color:#fff;font-weight:bold">&#9881; Broker settings ({{broker_name}})</a></header>
+<nav class="tabs"><a href="/">End of Day</a><a href="/live">Live Market</a><a href="/strategy">Strategy Payoff</a><a href="/ledger">Paper Trade Ledger</a><a href="/snaps" class="on">Snap of Option Charts</a><a href="/logout" style="margin-left:auto">Log out</a></nav>
+<div class="wrap">
+ <div class="note">One picture of the <b>frozen End of Day page</b> is saved for every trading day, index and expiry.
+ It is taken automatically the first time the End of Day tab is opened after the data is frozen (after 9 PM),
+ and it can never be changed afterwards. Click a picture to open it full size.</div>
+ <div class="grid" id="grid"></div>
+</div>
+<script>
+let all = [];
+const nice = d => new Date(d+"T00:00:00Z").toLocaleDateString("en-IN",{weekday:"short",day:"2-digit",month:"short",year:"numeric",timeZone:"UTC"});
+function fill(sel, vals){ const s=document.getElementById(sel), cur=s.value;
+  s.innerHTML = '<option value="">All</option>' + [...new Set(vals)].sort().map(v=>`<option ${v===cur?"selected":""}>${v}</option>`).join(""); }
+function render(){
+  const fi = document.getElementById("fi").value, fe = document.getElementById("fe").value;
+  const list = all.filter(x => (!fi || x.index===fi) && (!fe || x.expiry===fe));
+  document.getElementById("grid").innerHTML = list.length ? list.map(x=>`
+    <div class="snap">
+      <a class="img" href="/snaps/file/${x.file}" target="_blank" title="Open full size"><img loading="lazy" src="/snaps/file/${x.file}" alt="${x.index} ${x.date}"></a>
+      <div class="meta"><div><b>${nice(x.date)}</b><br>${x.index} · expiry ${x.expiry} · ${x.kb} KB</div>
+        <a class="dl" href="/snaps/file/${x.file}?download=1">⬇ Download</a></div>
+    </div>`).join("") : `<div class="empty">No snaps yet. Open the End of Day tab after 9 PM on a trading day and the day's picture is saved here.</div>`;
+}
+(async()=>{
+  all = await (await fetch("/api/snaps")).json();
+  fill("fi", all.map(x=>x.index)); fill("fe", all.map(x=>x.expiry)); render();
+})();
+document.getElementById("fi").onchange = render;
+document.getElementById("fe").onchange = render;
+</script></body></html>

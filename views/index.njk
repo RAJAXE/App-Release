@@ -58,6 +58,12 @@
   th.bephd{background:#7b2cbf;color:#fff;text-align:center}
   /* Premium BEP columns (call side) */
   th.pbep,td.pbep{text-align:center;background:#fff4e5;color:#9a3412;font-weight:bold}
+  /* LIVE: LTP above / below P High Low BEP */
+  td.ltpUp{background:#16a34a !important;color:#fff !important}
+  td.ltpDn{background:#dc2626 !important;color:#fff !important}
+  td.crossed{animation:blink .6s ease-in-out 6}
+  @keyframes blink{50%{outline:3px solid #facc15;filter:brightness(1.35)}}
+  #ltpnote{margin:0 20px 8px;font-size:12px;color:#444}
   th.bepc,td.bepc{text-align:center;background:#f5effc;color:#5b21b6;font-weight:bold}
   td.bepc.mid{background:#ece0fa}
   th.synl,td.synl{text-align:center;background:#fdecec;color:#9f1239;font-weight:bold}
@@ -92,6 +98,7 @@
   <a href="/live" class="{{ 'on' if mode=='live' else '' }}">Live Market</a>
   <a href="/strategy" class="{{ 'on' if mode=='strategy' else '' }}">Strategy Payoff</a>
   <a href="/ledger">Paper Trade Ledger</a>
+  <a href="/snaps">Snap of Option Charts</a>
 <a href="/logout" style="margin-left:auto">Log out</a></nav>
 {% if demo %}<div class="demo">Broker not connected yet (open "Broker settings"): showing saved EOD files from the "eod_data" folder if any, otherwise made-up demo numbers. Pick your broker and enter your API details in "Broker settings" to fetch real data yourself.</div>{% endif %}
 <div class="info"><span>Underlying: <b id="spot">-</b></span><span>ATM strike: <b id="atm" style="color:#1f3c88">-</b></span><span>Synthetic future (ATM): <b id="synatm" style="color:#0b6b2b">-</b></span><span>Control strike(s): <b id="ctrl" style="color:#7b2cbf">-</b></span><span>Updated: <b id="time">-</b></span></div>
@@ -115,15 +122,16 @@ Control strike = |Call High − Put High| ≤ ₹{{ctrl}} AND |Call Low − Put 
 Synthetic future: Call side = Strike + Call intrinsic &nbsp;|&nbsp; Put side = Strike − Put intrinsic. &nbsp;
 Synthetic future HIGH: if Call High &gt; Put Low → Call side = Strike + (Call High − Put Low), else Put side = Strike − (Put Low − Call High). &nbsp;
 Synthetic future LOW: if Put High &gt; Call Low → Put side = Strike − (Put High − Call Low), else Call side = Strike + (Call Low − Put High). &nbsp;
-Premium BEPs (call side, premiums only): P High Low BEP = (higher High + lower Low) ÷ 2 &nbsp;|&nbsp; P High BEP = (Call High + Put High) ÷ 2 &nbsp;|&nbsp; P Low BEP = (Call Low + Put Low) ÷ 2.</div>
+Premium BEPs (next to the strike, premiums only): P High Low BEP = (higher High + lower Low) ÷ 2 &nbsp;|&nbsp; P High BEP = (Call High + Put High) ÷ 2 &nbsp;|&nbsp; P Low BEP = (Call Low + Put Low) ÷ 2.</div>
 <div id="err"></div>
+{% if mode=='live' %}<div id="ltpnote"></div>{% endif %}
 
 <div class="wrap"><table>
   <thead>
     <tr><th class="side" colspan="13">CALLS</th><th class="strike"></th><th class="bephd" colspan="3">BREAK-EVEN</th><th class="side" colspan="10">PUTS</th></tr>
-    <tr><th>Prev Close</th><th>High</th><th>Low</th><th>Close</th><th class="pbep">P High<br>Low BEP</th><th class="pbep">P High<br>BEP</th><th class="pbep">P Low<br>BEP</th><th class="calc">Intrinsic</th><th class="calc">Extrinsic</th><th class="syn">Synthetic<br>Future</th><th class="synh">Synthetic<br>Future High</th><th class="synl">Synthetic<br>Future Low</th><th class="mn">ITM / ATM<br>/ OTM</th>
+    <tr><th>{{ 'Close<br>(prev day)' | safe if mode=='live' else 'Prev Close' }}</th><th>High</th><th>Low</th><th>{{ 'LTP' if mode=='live' else 'Close' }}</th><th class="calc">Intrinsic</th><th class="calc">Extrinsic</th><th class="syn">Synthetic<br>Future</th><th class="synh">Synthetic<br>Future High</th><th class="synl">Synthetic<br>Future Low</th><th class="mn">ITM / ATM<br>/ OTM</th><th class="pbep">P High<br>Low BEP{% if mode=='live' %}<br><small>(EOD)</small>{% endif %}</th><th class="pbep">P High<br>BEP{% if mode=='live' %}<br><small>(EOD)</small>{% endif %}</th><th class="pbep">P Low<br>BEP{% if mode=='live' %}<br><small>(EOD)</small>{% endif %}</th>
         <th class="strike">STRIKE</th><th class="bepc">High<br>BEP</th><th class="bepc">Mid<br>BEP</th><th class="bepc">Low<br>BEP</th>
-        <th class="mn">ITM / ATM<br>/ OTM</th><th class="synl">Synthetic<br>Future Low</th><th class="synh">Synthetic<br>Future High</th><th class="syn">Synthetic<br>Future</th><th class="calc">Extrinsic</th><th class="calc">Intrinsic</th><th>Close</th><th>Low</th><th>High</th><th>Prev Close</th></tr>
+        <th class="mn">ITM / ATM<br>/ OTM</th><th class="synl">Synthetic<br>Future Low</th><th class="synh">Synthetic<br>Future High</th><th class="syn">Synthetic<br>Future</th><th class="calc">Extrinsic</th><th class="calc">Intrinsic</th><th>{{ 'LTP' if mode=='live' else 'Close' }}</th><th>Low</th><th>High</th><th>{{ 'Close<br>(prev day)' | safe if mode=='live' else 'Prev Close' }}</th></tr>
   </thead>
   <tbody id="rows"></tbody>
 </table></div>
@@ -154,6 +162,7 @@ Premium BEPs (call side, premiums only): P High Low BEP = (higher High + lower L
 </div>
 </div>
 
+<script src="/vendor/html2canvas.min.js"></script>
 <script>
 const fmt = v => (v===null||v===undefined||v==="") ? "-" : Number(v).toFixed(2);
 const err = m => document.getElementById("err").textContent = m || "";
@@ -177,7 +186,7 @@ async function loadChain(){
   const fz = document.getElementById("frozen"), auto = document.getElementById("auto");
   if (d.frozen){
     fz.style.display = "block";
-    fz.textContent = `FROZEN END-OF-DAY DATA  |  Trading day: ${d.trade_date}  |  Expiry: ${d.expiry}  |  Closes: ${d.close_type==="official" ? "NSE OFFICIAL closing price" : "last traded price"}  |  Saved: ${d.saved_at}`;
+    fz.textContent = `FROZEN END-OF-DAY DATA (locked)  |  Trading day: ${d.trade_date}  |  Expiry: ${d.expiry}  |  Closes: ${d.close_type==="official" ? "NSE OFFICIAL closing price" : "last traded price"}  |  Saved: ${d.saved_at}` + (d.note_pending ? `  |  ${d.note_pending}` : "");
     auto.checked = false; auto.disabled = true;          // frozen data never auto-refreshes
     document.getElementById("time").textContent = d.saved_at;
   } else {
@@ -281,10 +290,14 @@ async function loadChain(){
     // P Low BEP      = (Call Low  + Put Low)  ÷ 2
     const ok = v => v!==null && v!==undefined;
     const r2 = v => Math.round(v * 100 + 1e-7) / 100;      // round half-up to 2 decimals (89.825 -> 89.83)
+    // LIVE tab: the levels come from the last FROZEN end-of-day highs / lows (fixed for the day);
+    // End of Day tab: from this table's own highs / lows.
+    const ref = (MODE==="live" && d.eod_ref) ? d.eod_ref[row.strike] : null;
+    const CH = ref ? ref.ch : c.high, PH = ref ? ref.ph : p.high, CL = ref ? ref.cl : c.low, PL = ref ? ref.pl : p.low;
     const pb = {
-      hl: [c.high,p.high,c.low,p.low].every(ok) ? r2((Math.max(c.high, p.high) + Math.min(c.low, p.low)) / 2) : null,
-      h:  ok(c.high) && ok(p.high) ? r2((Number(c.high) + Number(p.high)) / 2) : null,
-      l:  ok(c.low)  && ok(p.low)  ? r2((Number(c.low)  + Number(p.low))  / 2) : null,
+      hl: [CH,PH,CL,PL].every(ok) ? r2((Math.max(CH, PH) + Math.min(CL, PL)) / 2) : null,
+      h:  ok(CH) && ok(PH) ? r2((Number(CH) + Number(PH)) / 2) : null,
+      l:  ok(CL) && ok(PL) ? r2((Number(CL) + Number(PL)) / 2) : null,
     };
     rb.m = (rb.h==null||rb.l==null) ? null : (rb.h + rb.l) / 2;
 
@@ -300,14 +313,14 @@ async function loadChain(){
     const evCls = v => "ev" + (v!==null && v<0 ? " neg" : "");
     return `<tr class="${isAtm?'atm':''} ${ctl?'ctrl':''}">
       <td class="${ci}">${fmt(c.prev_close)}</td><td class="${ci}">${fmt(c.high)}</td>
-      <td class="${ci}">${fmt(c.low)}</td><td class="${ci}"><b>${fmt(c.close)}</b></td>
-      <td class="pbep">${fmt(pb.hl)}</td><td class="pbep">${fmt(pb.h)}</td><td class="pbep">${fmt(pb.l)}</td>
+      <td class="${ci}">${fmt(c.low)}</td><td class="${ci} ${ltpCls(row.strike,'ce',c.close,pb.hl)}"><b>${fmt(c.close)}</b></td>
       <td class="${ci} iv">${fmt(cv.iv)}</td><td class="${ci} ${evCls(cv.ev)}">${fmt(cv.ev)}</td>
       <!-- Synthetic future shown ONLY when that side has intrinsic value; otherwise blank -->
       <td class="syn">${cv.iv>0 ? fmt(row.strike + cv.iv) : ""}</td>
       <td class="synh">${sh.call!==null ? fmt(sh.call) : ""}</td>
       <td class="synl">${sl.call!==null ? fmt(sl.call) : ""}</td>
       <td class="mn">${badge(callMoney)}</td>
+      <td class="pbep">${fmt(pb.hl)}</td><td class="pbep">${fmt(pb.h)}</td><td class="pbep">${fmt(pb.l)}</td>
       <td class="strike">${row.strike}${tag}</td>
       <td class="bepc">${fmt(rb.h)}</td><td class="bepc mid">${fmt(rb.m)}</td><td class="bepc">${fmt(rb.l)}</td>
       <td class="mn">${badge(putMoney)}</td>
@@ -315,9 +328,50 @@ async function loadChain(){
       <td class="synh">${sh.put!==null ? fmt(sh.put) : ""}</td>
       <td class="syn">${pv.iv>0 ? fmt(row.strike - pv.iv) : ""}</td>
       <td class="${pi} ${evCls(pv.ev)}">${fmt(pv.ev)}</td><td class="${pi} iv">${fmt(pv.iv)}</td>
-      <td class="${pi}"><b>${fmt(p.close)}</b></td><td class="${pi}">${fmt(p.low)}</td>
+      <td class="${pi} ${ltpCls(row.strike,'pe',p.close,pb.hl)}"><b>${fmt(p.close)}</b></td><td class="${pi}">${fmt(p.low)}</td>
       <td class="${pi}">${fmt(p.high)}</td><td class="${pi}">${fmt(p.prev_close)}</td></tr>`;
   }).join("");
+  if (MODE==="live") document.getElementById("ltpnote").textContent = d.eod_ref
+      ? `LTP colours: GREEN = LTP above that strike's P High Low BEP, RED = below. Levels from frozen EOD of ${d.eod_ref_date || "the last trading day"}. A cell blinks when it crosses.`
+      : "LTP colours: no frozen EOD data for this expiry yet, so the levels use today's live highs / lows.";
+  maybeSnap(d);
+}
+
+// ================= LIVE LTP vs P HIGH LOW BEP =================
+// GREEN when LTP is above the strike's P High Low BEP, RED when below. When a strike
+// CROSSES (changes side since the last refresh) the cell blinks for a few seconds.
+const lastSide = {};
+function ltpCls(strike, side, ltp, level){
+  if (MODE!=="live" || ltp==null || level==null) return "";
+  const now = Number(ltp) > level ? "up" : Number(ltp) < level ? "dn" : "";
+  const key = strike + side, before = lastSide[key];
+  lastSide[key] = now;
+  const crossed = before && now && before !== now;
+  return (now==="up" ? "ltpUp" : now==="dn" ? "ltpDn" : "") + (crossed ? " crossed" : "");
+}
+
+// ================= DAILY SNAP (PNG) of the frozen End of Day page =================
+// Once per index + expiry + trading day, the page draws itself into a PNG and saves it
+// on the server. Later visits see it already exists and do nothing.
+let snapBusy = false;
+async function maybeSnap(d){
+  if (MODE!=="eod" || !d.frozen || !d.trade_date || snapBusy || typeof html2canvas==="undefined") return;
+  const q = `index=${encodeURIComponent(document.getElementById("index").value)}&expiry=${d.expiry}&date=${d.trade_date}`;
+  try {
+    const h = await (await fetch("/api/snaps/has?"+q)).json();
+    if (h.has) return;
+    snapBusy = true;
+    await new Promise(r=>setTimeout(r, 1200));                // let the triangles finish drawing
+    const wrap = document.querySelector(".wrap"), old = wrap.style.overflow;
+    wrap.style.overflow = "visible";                           // capture the whole wide table
+    const W = Math.max(document.documentElement.scrollWidth, document.body.scrollWidth);
+    const canvas = await html2canvas(document.body, { backgroundColor:"#f4f6f9", scale:1, width:W, windowWidth:W,
+        ignoreElements: el => el.tagName==="HEADER" || el.classList.contains("tabs") || el.classList.contains("demo") });
+    wrap.style.overflow = old;
+    const blob = await new Promise(r=>canvas.toBlob(r, "image/png"));
+    await fetch("/api/snaps?"+q, {method:"POST", headers:{"Content-Type":"image/png"}, body: blob});
+  } catch(e){ console.log("snap failed", e); }
+  finally { snapBusy = false; }
 }
 
 // ================= 3 SMALL CARDS =================

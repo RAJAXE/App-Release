@@ -1,7 +1,17 @@
 # Nifty Option Chain web app (Node.js) - Hostinger guide
 
-Four tabs: **End of Day** (frozen NSE official closes), **Live Market**, **Strategy Payoff**,
-**Paper Trade Ledger**, plus **Broker settings** (Dhan, Zerodha, Upstox) and a **password login**.
+Five tabs: **End of Day** (frozen NSE official closes), **Live Market**, **Strategy Payoff**,
+**Paper Trade Ledger**, **Snap of Option Charts**, plus **Broker settings** (Dhan, Zerodha, Upstox)
+and a **password login**.
+
+* **End of Day** data for a trading day is fetched and **frozen after 9 PM IST** (NSE publishes the
+  official closes in the evening). Once frozen it is locked (read-only) and never changes.
+  Between 9:15 AM and 9 PM the tab keeps showing the last frozen day.
+* **Snap of Option Charts**: the first time the End of Day tab is opened after a day is frozen, a PNG
+  picture of the page is saved for that date (one per index + expiry), also locked.
+* **Live Market**: Close (prev day), High, Low and LTP. Each LTP cell is **green** when it is above that
+  strike's *P High Low BEP* and **red** when below (levels from the last frozen End of Day data); a cell
+  blinks when it crosses.
 
 ## 1. What you need
 * A Hostinger plan that runs **Node.js apps** (Business or Cloud web hosting, or a VPS).
@@ -41,6 +51,7 @@ Optional environment variables (hPanel → your Node.js app → Environment vari
 ## 4. Your data (back it up!)
 Everything you create is stored in the `data` folder on the server:
 * `data/eod_data/` - frozen end-of-day files (Friday 4-Dec-2026 Nifty data is included)
+* `data/snaps/` - the daily PNG snaps
 * `data/paper_trades.json` - **your paper-trade ledger**
 * `data/broker_settings.json` - your broker keys (private!)
 * `data/auth.json` - your password (stored only as a secure hash)

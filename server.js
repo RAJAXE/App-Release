@@ -38,7 +38,9 @@ const DEFAULT_PREMIUM     = "ltp";// "ltp" = Close column, "prev" = previous day
 const CONTROL_MAX_DIFF    = 30;   // control strike: |CallHigh-PutHigh| and |CallLow-PutLow| <= this
 const TRIANGLE_ROUND_TO   = 0;    // 0 = automatic (strike gap of the index); or a fixed number
 const SYNTHETIC_TOLERANCE = 25;   // synthetic vs real futures: gap below this gets a green tick
-const FREEZE_EOD          = true; // End of Day tab: save once after 3:30 PM, then show that copy
+const FREEZE_EOD          = true; // End of Day tab: save once after FREEZE_TIME, then lock that copy
+const FREEZE_TIME         = "21:00"; // IST. NSE publishes official closes in the evening (by ~8 PM),
+                                     // so the day's EOD data is fetched & frozen only after 9 PM.
 const AUTO_REFRESH_SECONDS = 30;  // live refresh (don't go below 5: Dhan allows 1 chain call / 3 s)
 
 // Dhan security ID of the CURRENT-MONTH futures (for the Future card).
@@ -68,7 +70,9 @@ const SNAPSHOT_FOLDER = path.join(DATA_DIR, "eod_data");    // frozen EOD files
 const SETTINGS_FILE = path.join(DATA_DIR, "broker_settings.json");
 const LEDGER_FILE = path.join(DATA_DIR, "paper_trades.json");
 const AUTH_FILE = path.join(DATA_DIR, "auth.json");
+const SNAP_DIR = path.join(DATA_DIR, "snaps");             // daily PNG pictures of the EOD page
 fs.mkdirSync(SNAPSHOT_FOLDER, { recursive: true });
+fs.mkdirSync(SNAP_DIR, { recursive: true });
 
 const DHAN_BASE = "https://api.dhan.co/v2";
 const KITE_BASE = "https://api.kite.trade";
@@ -94,14 +98,17 @@ function istNow() {
 const addDays = (ymd, n) => { const t = new Date(ymd + "T00:00:00Z"); t.setUTCDate(t.getUTCDate() + n); return t.toISOString().slice(0, 10); };
 const weekdayOf = (ymd) => (new Date(ymd + "T00:00:00Z").getUTCDay() + 6) % 7;
 
-/** The most recent day whose market has fully closed (3:30 PM IST). Weekends skipped; holidays unknown. */
+const FREEZE_MIN = Number(FREEZE_TIME.split(":")[0]) * 60 + Number(FREEZE_TIME.split(":")[1]);
+/** The most recent trading day whose EOD data can be frozen (its FREEZE_TIME has passed). Weekends skipped; holidays unknown. */
 function lastTradingDay(now) {
-  if (now.weekday < 5 && now.minutes >= 15 * 60 + 30) return now.date;
+  if (now.weekday < 5 && now.minutes >= FREEZE_MIN) return now.date;
   let d = addDays(now.date, -1);
   while (weekdayOf(d) >= 5) d = addDays(d, -1);
   return d;
 }
 const marketIsOpen = (now) => now.weekday < 5 && now.minutes >= 9 * 60 + 15 && now.minutes < 15 * 60 + 30;
+/** Weekday 9:15 AM - 9 PM: today's official EOD is not final yet, so nothing is frozen in this window. */
+const eodWindowClosed = (now) => now.weekday < 5 && now.minutes >= 9 * 60 + 15 && now.minutes < FREEZE_MIN;
 
 
 // =====================================================================
@@ -415,8 +422,18 @@ const inFlight = new Map();                  // stops two visitors starting the 
 async function getChain(index, expiry, live = false) {
   const now = istNow();
   if (live) {
-    if (isDemo()) return { ...demoChain(index), note: "LIVE tab: broker not connected - these are MADE-UP demo numbers. Connect a broker in Broker settings." };
-    const d = await liveChain(index, expiry);
+    // Reference levels for the LTP colours: the last FROZEN end-of-day highs / lows of each strike
+    const addRef = (d) => {
+      const ref = latestSnapshot(index, expiry);
+      if (ref && ref.rows) {
+        d.eod_ref_date = ref.trade_date || null;
+        d.eod_ref = {};
+        ref.rows.forEach((r) => (d.eod_ref[r.strike] = { ch: r.ce.high, cl: r.ce.low, ph: r.pe.high, pl: r.pe.low }));
+      }
+      return d;
+    };
+    if (isDemo()) return addRef({ ...demoChain(index), note: "LIVE tab: broker not connected - these are MADE-UP demo numbers. Connect a broker in Broker settings." });
+    const d = addRef(await liveChain(index, expiry));
     d.live = true;
     d.note = marketIsOpen(now) ? "LIVE MARKET DATA (refreshes automatically)"
       : "Market is closed - showing the last traded prices (not official closes). Use the End of Day tab for frozen official data.";
@@ -427,21 +444,26 @@ async function getChain(index, expiry, live = false) {
   const tradeDate = lastTradingDay(now), p = snapshotPath(index, expiry, tradeDate);
   if (fs.existsSync(p)) return readJSON(p, {});                       // a) already frozen
   if (isDemo()) return latestSnapshot(index, expiry) || demoChain(index);   // b) nothing connected
-  if (!marketIsOpen(now)) {                                           // c) closed -> fetch once & save
+  if (!eodWindowClosed(now)) {                                        // c) after 9 PM / weekend -> fetch once & FREEZE
     if (!inFlight.has(p)) inFlight.set(p, (async () => {
       try {
         const data = await liveChain(index, expiry, tradeDate);
         Object.assign(data, { frozen: true, trade_date: tradeDate, index, expiry, saved_at: now.stamp });
-        writeJSON(p, data);
+        // write-once: never overwrite, then make the file read-only so it cannot be edited
+        fs.writeFileSync(p, JSON.stringify(data, null, 1), { flag: "wx" });
+        try { fs.chmodSync(p, 0o444); } catch {}
         return data;
+      } catch (e) {
+        if (e.code === "EEXIST") return readJSON(p, {});
+        throw e;
       } finally { inFlight.delete(p); }
     })());
     return inFlight.get(p);
   }
-  const snap = latestSnapshot(index, expiry);                         // d) open -> last frozen day
-  if (snap) return snap;
+  const snap = latestSnapshot(index, expiry);                         // d) 9:15 AM - 9 PM -> last frozen day
+  if (snap) return { ...snap, note_pending: `Today's EOD data is frozen after ${FREEZE_TIME} IST.` };
   const d = await liveChain(index, expiry);
-  d.note = "Market is open - this is LIVE data. Today's EOD copy is saved after 3:30 PM.";
+  d.note = `No frozen EOD data yet - this is LIVE data. Today's EOD copy is frozen after ${FREEZE_TIME} IST.`;
   return d;
 }
 
@@ -778,6 +800,45 @@ app.post("/api/paper/close", wrap(async (req) => {
   return t;
 }));
 app.post("/api/paper/delete", (req, res) => { ledgerSave(ledgerLoad().filter((t) => t.id !== req.body.id)); res.json({ ok: true }); });
+
+// ---- SNAP OF OPTION CHARTS: one PNG per frozen trading day ----
+// The End of Day page draws itself into a PNG (in the browser) and sends it here once per
+// index + expiry + trading day. Saved write-once and read-only, like the frozen data.
+const snapName = (i, e, d) => `${i}_${e}_${d}.png`;
+const snapKeyOk = (q) => INDICES[q.index] && /^\d{4}-\d{2}-\d{2}$/.test(q.expiry || "") && /^\d{4}-\d{2}-\d{2}$/.test(q.date || "");
+app.get("/snaps", (req, res) => view(res, "snaps.njk", commonCtx()));
+app.get("/api/snaps", (req, res) => {
+  const list = fs.readdirSync(SNAP_DIR).filter((f) => /^[A-Z]+_\d{4}-\d{2}-\d{2}_\d{4}-\d{2}-\d{2}\.png$/.test(f)).map((f) => {
+    const [index, expiry, date] = f.replace(".png", "").split("_");
+    return { file: f, index, expiry, date, kb: Math.round(fs.statSync(path.join(SNAP_DIR, f)).size / 1024) };
+  }).sort((a, b) => b.date.localeCompare(a.date) || a.index.localeCompare(b.index) || a.expiry.localeCompare(b.expiry));
+  res.json(list);
+});
+app.get("/api/snaps/has", (req, res) => {
+  if (!snapKeyOk(req.query)) return res.status(400).json({ error: "bad key" });
+  res.json({ has: fs.existsSync(path.join(SNAP_DIR, snapName(req.query.index, req.query.expiry, req.query.date))) });
+});
+app.post("/api/snaps", express.raw({ type: "image/png", limit: "25mb" }), (req, res) => {
+  const q = req.query;
+  if (!snapKeyOk(q)) return res.status(400).json({ error: "bad key" });
+  // only for a trading day that really is frozen on this server
+  if (!fs.existsSync(snapshotPath(q.index, q.expiry, q.date))) return res.status(400).json({ error: "that day is not frozen" });
+  const buf = req.body;
+  if (!Buffer.isBuffer(buf) || buf.length < 100 || buf.readUInt32BE(0) !== 0x89504e47) return res.status(400).json({ error: "not a PNG" });
+  const f = path.join(SNAP_DIR, snapName(q.index, q.expiry, q.date));
+  try { fs.writeFileSync(f, buf, { flag: "wx" }); try { fs.chmodSync(f, 0o444); } catch {} }
+  catch (e) { if (e.code === "EEXIST") return res.json({ ok: true, existed: true }); throw e; }
+  res.json({ ok: true });
+});
+app.get("/snaps/file/:name", (req, res) => {
+  const n = req.params.name;
+  if (!/^[A-Z]+_\d{4}-\d{2}-\d{2}_\d{4}-\d{2}-\d{2}\.png$/.test(n)) return res.status(404).end();
+  const f = path.join(SNAP_DIR, n);
+  if (!fs.existsSync(f)) return res.status(404).end();
+  if (req.query.download) res.setHeader("Content-Disposition", `attachment; filename="${n}"`);
+  res.sendFile(f);
+});
+app.get("/vendor/html2canvas.min.js", (req, res) => res.sendFile(require.resolve("html2canvas/dist/html2canvas.min.js")));
 
 // ---- start ----
 app.listen(PORT, () => {
