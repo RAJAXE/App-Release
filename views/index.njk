@@ -56,6 +56,8 @@
   tr.ctrl.atm td.strike{background:linear-gradient(90deg,#1f3c88 50%,#7b2cbf 50%) !important}
   .tag{font-size:10px;display:block;font-weight:normal}
   th.bephd{background:#7b2cbf;color:#fff;text-align:center}
+  /* Premium BEP columns (call side) */
+  th.pbep,td.pbep{text-align:center;background:#fff4e5;color:#9a3412;font-weight:bold}
   th.bepc,td.bepc{text-align:center;background:#f5effc;color:#5b21b6;font-weight:bold}
   td.bepc.mid{background:#ece0fa}
   th.synl,td.synl{text-align:center;background:#fdecec;color:#9f1239;font-weight:bold}
@@ -112,13 +114,14 @@ ATM = strike with the smallest gap between Call and Put premium (highlighted in 
 Control strike = |Call High − Put High| ≤ ₹{{ctrl}} AND |Call Low − Put Low| ≤ ₹{{ctrl}} (highlighted in purple). &nbsp;
 Synthetic future: Call side = Strike + Call intrinsic &nbsp;|&nbsp; Put side = Strike − Put intrinsic. &nbsp;
 Synthetic future HIGH: if Call High &gt; Put Low → Call side = Strike + (Call High − Put Low), else Put side = Strike − (Put Low − Call High). &nbsp;
-Synthetic future LOW: if Put High &gt; Call Low → Put side = Strike − (Put High − Call Low), else Call side = Strike + (Call Low − Put High).</div>
+Synthetic future LOW: if Put High &gt; Call Low → Put side = Strike − (Put High − Call Low), else Call side = Strike + (Call Low − Put High). &nbsp;
+Premium BEPs (call side, premiums only): P High Low BEP = (higher High + lower Low) ÷ 2 &nbsp;|&nbsp; P High BEP = (Call High + Put High) ÷ 2 &nbsp;|&nbsp; P Low BEP = (Call Low + Put Low) ÷ 2.</div>
 <div id="err"></div>
 
 <div class="wrap"><table>
   <thead>
-    <tr><th class="side" colspan="10">CALLS</th><th class="strike"></th><th class="bephd" colspan="3">BREAK-EVEN</th><th class="side" colspan="10">PUTS</th></tr>
-    <tr><th>Prev Close</th><th>High</th><th>Low</th><th>Close</th><th class="calc">Intrinsic</th><th class="calc">Extrinsic</th><th class="syn">Synthetic<br>Future</th><th class="synh">Synthetic<br>Future High</th><th class="synl">Synthetic<br>Future Low</th><th class="mn">ITM / ATM<br>/ OTM</th>
+    <tr><th class="side" colspan="13">CALLS</th><th class="strike"></th><th class="bephd" colspan="3">BREAK-EVEN</th><th class="side" colspan="10">PUTS</th></tr>
+    <tr><th>Prev Close</th><th>High</th><th>Low</th><th>Close</th><th class="pbep">P High<br>Low BEP</th><th class="pbep">P High<br>BEP</th><th class="pbep">P Low<br>BEP</th><th class="calc">Intrinsic</th><th class="calc">Extrinsic</th><th class="syn">Synthetic<br>Future</th><th class="synh">Synthetic<br>Future High</th><th class="synl">Synthetic<br>Future Low</th><th class="mn">ITM / ATM<br>/ OTM</th>
         <th class="strike">STRIKE</th><th class="bepc">High<br>BEP</th><th class="bepc">Mid<br>BEP</th><th class="bepc">Low<br>BEP</th>
         <th class="mn">ITM / ATM<br>/ OTM</th><th class="synl">Synthetic<br>Future Low</th><th class="synh">Synthetic<br>Future High</th><th class="syn">Synthetic<br>Future</th><th class="calc">Extrinsic</th><th class="calc">Intrinsic</th><th>Close</th><th>Low</th><th>High</th><th>Prev Close</th></tr>
   </thead>
@@ -271,6 +274,18 @@ async function loadChain(){
     // Mid  = (High + Low) ÷ 2
     const bepOf = (cv, pv) => (cv==null||pv==null) ? null : ((row.strike + Number(cv)) + (row.strike - Number(pv))) / 2;
     const rb = {h: bepOf(c.high, p.high), l: bepOf(c.low, p.low)};
+
+    // ---- PREMIUM BEPs (only the call & put HIGH / LOW premiums of this strike) ----
+    // P High Low BEP = (higher of the two highs + lower of the two lows) ÷ 2
+    // P High BEP     = (Call High + Put High) ÷ 2
+    // P Low BEP      = (Call Low  + Put Low)  ÷ 2
+    const ok = v => v!==null && v!==undefined;
+    const r2 = v => Math.round(v * 100 + 1e-7) / 100;      // round half-up to 2 decimals (89.825 -> 89.83)
+    const pb = {
+      hl: [c.high,p.high,c.low,p.low].every(ok) ? r2((Math.max(c.high, p.high) + Math.min(c.low, p.low)) / 2) : null,
+      h:  ok(c.high) && ok(p.high) ? r2((Number(c.high) + Number(p.high)) / 2) : null,
+      l:  ok(c.low)  && ok(p.low)  ? r2((Number(c.low)  + Number(p.low))  / 2) : null,
+    };
     rb.m = (rb.h==null||rb.l==null) ? null : (rb.h + rb.l) / 2;
 
     // ---- SYNTHETIC FUTURE LOW (your method) ----
@@ -286,6 +301,7 @@ async function loadChain(){
     return `<tr class="${isAtm?'atm':''} ${ctl?'ctrl':''}">
       <td class="${ci}">${fmt(c.prev_close)}</td><td class="${ci}">${fmt(c.high)}</td>
       <td class="${ci}">${fmt(c.low)}</td><td class="${ci}"><b>${fmt(c.close)}</b></td>
+      <td class="pbep">${fmt(pb.hl)}</td><td class="pbep">${fmt(pb.h)}</td><td class="pbep">${fmt(pb.l)}</td>
       <td class="${ci} iv">${fmt(cv.iv)}</td><td class="${ci} ${evCls(cv.ev)}">${fmt(cv.ev)}</td>
       <!-- Synthetic future shown ONLY when that side has intrinsic value; otherwise blank -->
       <td class="syn">${cv.iv>0 ? fmt(row.strike + cv.iv) : ""}</td>
