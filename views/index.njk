@@ -222,7 +222,8 @@ async function loadChain(){
   } else {
     fz.style.display = d.note ? "block" : "none"; fz.textContent = d.note || "";
     fz.className = MODE==="live" ? "live" : "frozen";
-    auto.disabled = false;
+    auto.disabled = MODE==="eod";                         // End of Day never auto-refreshes
+    if (MODE==="eod") auto.checked = false;
     document.getElementById("time").textContent = new Date().toLocaleTimeString();
   }
 
@@ -427,7 +428,7 @@ async function loadSummary(){
       <td>${x.p_hl_bep==null ? "-" : (Math.round(x.p_hl_bep*100+1e-7)/100).toFixed(2)}</td>
       <td>${x.tri_common ?? "-"} · ${x.tri_call ?? "-"} CE / ${x.tri_put ?? "-"} PE</td>
       <td>${x.wide_common ?? "-"} · ${x.wide_call ?? "-"} CE / ${x.wide_put ?? "-"} PE</td>
-      <td>${x.has_snap ? `<a href="/snaps" onclick="event.stopPropagation()">✔ saved</a>` : "…"}</td></tr>`).join("")
+      <td>${x.has_snap ? `<a href="/snaps" onclick="event.stopPropagation()">✔ saved</a>` : x.snap_deleted ? "deleted" : "…"}</td></tr>`).join("")
     : `<tr><td colspan="13">No frozen data yet. After 9 PM IST every available expiry is frozen automatically.</td></tr>`;
   snapAllMissing();
   if (fz && fz.running) setTimeout(loadSummary, 20000);     // follow the background freeze
@@ -443,7 +444,7 @@ let snapQueueRunning = false;
 async function snapAllMissing(){
   if (MODE!=="eod" || SNAPONLY || snapQueueRunning || !summary || !summary.trade_date) return;
   const idx = document.getElementById("index").value;
-  const todo = summary.rows.filter(x=>!x.has_snap).map(x=>x.expiry);
+  const todo = summary.rows.filter(x=>!x.has_snap && !x.snap_deleted).map(x=>x.expiry);
   if (!todo.length) return;
   snapQueueRunning = true;
   for (const e of todo){
@@ -564,6 +565,10 @@ function drawTriangle(d, atm, row, prem, P, wide){
    <text x="320" y="364" text-anchor="middle" font-size="20" font-weight="bold" fill="#111">${2*common}</text>`;
 }
 
+if (MODE==="eod") {                      // End of Day = frozen data only: nothing to refresh
+  const a = document.getElementById("auto"); a.checked = false; a.disabled = true;
+  a.parentElement.title = "End of Day data is frozen after 9 PM IST and never changes";
+}
 document.getElementById("index").onchange = loadExpiries;
 document.getElementById("expiry").onchange = () => {
   loadChain();

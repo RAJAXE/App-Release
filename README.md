@@ -10,13 +10,17 @@ Six tabs: **End of Day** (frozen NSE official closes), **Live Market**, **Strate
   of broker rate limits. The End of Day tab has an **ALL EXPIRIES** table: ATM, synthetic future/high/low,
   BEPs, P High Low BEP and both triangles for each expiry - click a row to open it.
 
-* **End of Day** data for a trading day is fetched and **frozen after 9 PM IST** (NSE publishes the
-  official closes in the evening). Once frozen it is locked (read-only) and never changes.
-  Between 9:15 AM and 9 PM the tab keeps showing the last frozen day.
+* **End of Day shows FROZEN data only - never live prices.** After the 3:30 PM close, NSE's official
+  closing prices are published in the evening (by about 8:30 PM). So each trading day's data is fetched
+  and **frozen at 9 PM IST**, locked (read-only) and never changed. All through the next day, while the
+  market is live, the End of Day tab keeps showing that frozen copy; live prices appear **only** in the
+  Live Market tab. An expiry with nothing frozen yet shows a message instead of any numbers.
 * **Snap of Option Charts**: the first time the End of Day tab is opened after a day is frozen, a PNG
   picture of the page is saved for that date for **every frozen expiry** (made one by one in the
   background), also locked. Once a contract's expiry date has passed, its snaps move to
   **Expired Contract Snaps**, grouped by expiry, with single downloads and a **Download all (ZIP)** button.
+  Every snap has a **Delete** button (plus **Delete all** per expiry in the expired tab). A deleted snap is
+  remembered in `data/snaps/deleted.json` and is not created again.
 * **Live Market**: Close (prev day), High, Low and LTP. Each LTP cell is **green** when it is above that
   strike's *P High Low BEP* and **red** when below (levels from the last frozen End of Day data); a cell
   blinks when it crosses.

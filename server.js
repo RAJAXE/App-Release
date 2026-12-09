@@ -38,7 +38,6 @@ const DEFAULT_PREMIUM     = "ltp";// "ltp" = Close column, "prev" = previous day
 const CONTROL_MAX_DIFF    = 30;   // control strike: |CallHigh-PutHigh| and |CallLow-PutLow| <= this
 const TRIANGLE_ROUND_TO   = 0;    // 0 = automatic (strike gap of the index); or a fixed number
 const SYNTHETIC_TOLERANCE = 25;   // synthetic vs real futures: gap below this gets a green tick
-const FREEZE_EOD          = true; // End of Day tab: save once after FREEZE_TIME, then lock that copy
 const FREEZE_TIME         = "21:00"; // IST. NSE publishes official closes in the evening (by ~8 PM),
                                      // so the day's EOD data is fetched & frozen only after 9 PM.
 const AUTO_REFRESH_SECONDS = 30;  // live refresh (don't go below 5: Dhan allows 1 chain call / 3 s)
@@ -455,11 +454,15 @@ async function getChain(index, expiry, live = false) {
       : "Market is closed - showing the last traded prices (not official closes). Use the End of Day tab for frozen official data.";
     return d;
   }
-  if (!FREEZE_EOD) return isDemo() ? demoChain(index) : liveChain(index, expiry);
-
+  // ---------------- END OF DAY: FROZEN DATA ONLY ----------------
+  // The End of Day tab NEVER shows live or demo prices. A trading day's data is fetched once,
+  // after FREEZE_TIME (9 PM IST, when NSE's official closes are out), and locked. During the next
+  // day's live market it keeps showing that frozen copy; live prices appear only in the Live tab.
   const tradeDate = lastTradingDay(now), p = snapshotPath(index, expiry, tradeDate);
   if (fs.existsSync(p)) return readJSON(p, {});                       // a) already frozen
-  if (isDemo()) return latestSnapshot(index, expiry) || demoChain(index);   // b) nothing connected
+  const notYet = () => ({ spot: null, rows: [], empty: true, expiry,
+    note: `No frozen End of Day data for expiry ${expiry} yet. End of Day data is frozen after ${FREEZE_TIME} IST on each trading day (live prices are only in the Live Market tab).` });
+  if (isDemo()) return latestSnapshot(index, expiry) || notYet();     // b) nothing connected: saved data only
   if (!eodWindowClosed(now)) {                                        // c) after 9 PM / weekend -> fetch once & FREEZE
     if (!inFlight.has(p)) inFlight.set(p, (async () => {
       try {
@@ -478,9 +481,7 @@ async function getChain(index, expiry, live = false) {
   }
   const snap = latestSnapshot(index, expiry);                         // d) 9:15 AM - 9 PM -> last frozen day
   if (snap) return { ...snap, note_pending: `Today's EOD data is frozen after ${FREEZE_TIME} IST.` };
-  const d = await liveChain(index, expiry);
-  d.note = `No frozen EOD data yet - this is LIVE data. Today's EOD copy is frozen after ${FREEZE_TIME} IST.`;
-  return d;
+  return notYet();                                                    //    nothing frozen yet: no live data here
 }
 
 
@@ -526,7 +527,8 @@ function eodSummary(index) {
     const ok = [r.ce.high, r.pe.high, r.ce.low, r.pe.low].every((v) => v != null);
     return { expiry, spot: d.spot, ...lv,
       p_hl_bep: ok ? (Math.max(r.ce.high, r.pe.high) + Math.min(r.ce.low, r.pe.low)) / 2 : null,
-      has_snap: fs.existsSync(path.join(SNAP_DIR, `${index}_${expiry}_${day}.png`)) };
+      has_snap: fs.existsSync(path.join(SNAP_DIR, `${index}_${expiry}_${day}.png`)),
+      snap_deleted: deletedSnaps().has(`${index}_${expiry}_${day}.png`) };
   }).sort((a, b) => a.expiry.localeCompare(b.expiry));
   return { trade_date: day, rows, freeze: freezeStatus[index] || null };
 }
@@ -874,6 +876,9 @@ app.post("/api/paper/delete", (req, res) => { ledgerSave(ledgerLoad().filter((t)
 // The End of Day page draws itself into a PNG (in the browser) and sends it here once per
 // index + expiry + trading day. Saved write-once and read-only, like the frozen data.
 const snapName = (i, e, d) => `${i}_${e}_${d}.png`;
+const SNAP_RE = /^[A-Z]+_\d{4}-\d{2}-\d{2}_\d{4}-\d{2}-\d{2}\.png$/;
+const DELETED_FILE = path.join(SNAP_DIR, "deleted.json");    // snaps you deleted: never re-created
+const deletedSnaps = () => new Set(readJSON(DELETED_FILE, []));
 const snapKeyOk = (q) => INDICES[q.index] && /^\d{4}-\d{2}-\d{2}$/.test(q.expiry || "") && /^\d{4}-\d{2}-\d{2}$/.test(q.date || "");
 // Snaps of contracts that have not expired -> "Snap of Option Charts";
 // once the expiry date has passed they move to "Expired Contract Snaps" (/snaps/expired).
@@ -891,7 +896,8 @@ app.get("/api/snaps", (req, res) => {
 });
 app.get("/api/snaps/has", (req, res) => {
   if (!snapKeyOk(req.query)) return res.status(400).json({ error: "bad key" });
-  res.json({ has: fs.existsSync(path.join(SNAP_DIR, snapName(req.query.index, req.query.expiry, req.query.date))) });
+  const n = snapName(req.query.index, req.query.expiry, req.query.date);
+  res.json({ has: fs.existsSync(path.join(SNAP_DIR, n)) || deletedSnaps().has(n) });   // deleted = don't make it again
 });
 app.post("/api/snaps", express.raw({ type: "image/png", limit: "25mb" }), (req, res) => {
   const q = req.query;
@@ -900,10 +906,28 @@ app.post("/api/snaps", express.raw({ type: "image/png", limit: "25mb" }), (req, 
   if (!fs.existsSync(snapshotPath(q.index, q.expiry, q.date))) return res.status(400).json({ error: "that day is not frozen" });
   const buf = req.body;
   if (!Buffer.isBuffer(buf) || buf.length < 100 || buf.readUInt32BE(0) !== 0x89504e47) return res.status(400).json({ error: "not a PNG" });
+  if (deletedSnaps().has(snapName(q.index, q.expiry, q.date))) return res.json({ ok: true, deleted: true });
   const f = path.join(SNAP_DIR, snapName(q.index, q.expiry, q.date));
   try { fs.writeFileSync(f, buf, { flag: "wx" }); try { fs.chmodSync(f, 0o444); } catch {} }
   catch (e) { if (e.code === "EEXIST") return res.json({ ok: true, existed: true }); throw e; }
   res.json({ ok: true });
+});
+// Delete snaps: one picture ({file}) or every snap of one expiry ({index, expiry}).
+app.post("/api/snaps/delete", (req, res) => {
+  const b = req.body || {};
+  let names = [];
+  if (b.file) { if (!SNAP_RE.test(b.file)) return res.status(400).json({ error: "bad file" }); names = [b.file]; }
+  else if (INDICES[b.index] && /^\d{4}-\d{2}-\d{2}$/.test(b.expiry || "")) names = fs.readdirSync(SNAP_DIR).filter((f) => SNAP_RE.test(f) && f.startsWith(`${b.index}_${b.expiry}_`));
+  else return res.status(400).json({ error: "nothing to delete" });
+  const del = deletedSnaps();
+  let n = 0;
+  for (const f of names) {
+    const fp = path.join(SNAP_DIR, f);
+    if (fs.existsSync(fp)) { fs.unlinkSync(fp); n++; }
+    del.add(f);
+  }
+  writeJSON(DELETED_FILE, [...del]);
+  res.json({ ok: true, deleted: n });
 });
 app.get("/snaps/file/:name", (req, res) => {
   const n = req.params.name;
