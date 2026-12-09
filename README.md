@@ -1,14 +1,22 @@
 # Nifty Option Chain web app (Node.js) - Hostinger guide
 
-Five tabs: **End of Day** (frozen NSE official closes), **Live Market**, **Strategy Payoff**,
-**Paper Trade Ledger**, **Snap of Option Charts**, plus **Broker settings** (Dhan, Zerodha, Upstox)
-and a **password login**.
+Six tabs: **End of Day** (frozen NSE official closes), **Live Market**, **Strategy Payoff**,
+**Paper Trade Ledger**, **Snap of Option Charts**, **Expired Contract Snaps**, plus **Broker settings**
+(Dhan, Zerodha, Upstox) and a **password login**.
+
+* **All expiries**: the expiry list shows every expiry the broker offers (plus older frozen ones, marked
+  *expired*). After 9 PM IST the server freezes the EOD data of **every available expiry** by itself
+  (setting `FREEZE_INDICES`, default NIFTY; `MAX_FREEZE_EXPIRIES` 0 = all). It takes a few minutes because
+  of broker rate limits. The End of Day tab has an **ALL EXPIRIES** table: ATM, synthetic future/high/low,
+  BEPs, P High Low BEP and both triangles for each expiry - click a row to open it.
 
 * **End of Day** data for a trading day is fetched and **frozen after 9 PM IST** (NSE publishes the
   official closes in the evening). Once frozen it is locked (read-only) and never changes.
   Between 9:15 AM and 9 PM the tab keeps showing the last frozen day.
 * **Snap of Option Charts**: the first time the End of Day tab is opened after a day is frozen, a PNG
-  picture of the page is saved for that date (one per index + expiry), also locked.
+  picture of the page is saved for that date for **every frozen expiry** (made one by one in the
+  background), also locked. Once a contract's expiry date has passed, its snaps move to
+  **Expired Contract Snaps**, grouped by expiry, with single downloads and a **Download all (ZIP)** button.
 * **Live Market**: Close (prev day), High, Low and LTP. Each LTP cell is **green** when it is above that
   strike's *P High Low BEP* and **red** when below (levels from the last frozen End of Day data); a cell
   blinks when it crosses.

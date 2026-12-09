@@ -1,4 +1,4 @@
-<!doctype html><html><head><meta charset="utf-8"><title>Snap of Option Charts</title>
+<!doctype html><html><head><meta charset="utf-8"><title>{{ 'Expired Contract Snaps' if expired else 'Snap of Option Charts' }}</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <style>
  body{font-family:Arial,Helvetica,sans-serif;margin:0;background:#f4f6f9;color:#222}
@@ -17,27 +17,54 @@
  .snap .meta{padding:10px 12px;font-size:13px;display:flex;justify-content:space-between;align-items:center;gap:8px}
  .snap .meta b{font-size:15px;color:#1f3c88}
  .snap a.dl{font-size:12px;color:#1f3c88;font-weight:bold;text-decoration:none;white-space:nowrap}
+ .group{margin-bottom:22px}
+ .ghd{display:flex;align-items:center;gap:12px;margin:0 0 8px;font-size:15px;color:#1f3c88;flex-wrap:wrap}
+ .ghd a.zip{background:#1f3c88;color:#fff;text-decoration:none;font-size:12px;font-weight:bold;padding:6px 10px;border-radius:4px}
  .empty{background:#fff;border:1px dashed #c7d2ea;border-radius:8px;padding:30px;text-align:center;color:#555}
 </style></head><body>
-<header><h1>Snap of Option Charts</h1>
+<header><h1>{{ 'Expired Contract Snaps' if expired else 'Snap of Option Charts' }}</h1>
  <label>Index <select id="fi"><option value="">All</option></select></label>
  <label>Expiry <select id="fe"><option value="">All</option></select></label>
  <a href="/settings" style="margin-left:auto;color:#fff;font-weight:bold">&#9881; Broker settings ({{broker_name}})</a></header>
-<nav class="tabs"><a href="/">End of Day</a><a href="/live">Live Market</a><a href="/strategy">Strategy Payoff</a><a href="/ledger">Paper Trade Ledger</a><a href="/snaps" class="on">Snap of Option Charts</a><a href="/logout" style="margin-left:auto">Log out</a></nav>
+<nav class="tabs"><a href="/">End of Day</a><a href="/live">Live Market</a><a href="/strategy">Strategy Payoff</a><a href="/ledger">Paper Trade Ledger</a><a href="/snaps" class="{{ '' if expired else 'on' }}">Snap of Option Charts</a><a href="/snaps/expired" class="{{ 'on' if expired else '' }}">Expired Contract Snaps</a><a href="/logout" style="margin-left:auto">Log out</a></nav>
 <div class="wrap">
- <div class="note">One picture of the <b>frozen End of Day page</b> is saved for every trading day, index and expiry.
- It is taken automatically the first time the End of Day tab is opened after the data is frozen (after 9 PM),
- and it can never be changed afterwards. Click a picture to open it full size.</div>
+{% if expired %}
+ <div class="note">Snaps of contracts that have <b>already expired</b>, grouped by expiry. Download single pictures,
+ or every snap of one expiry together as a ZIP file. Click a picture to open it full size.</div>
+{% else %}
+ <div class="note">One picture of the <b>frozen End of Day page</b> is saved for every trading day, index and expiry
+ (all available expiries). Snaps are taken automatically when the End of Day tab is opened after the data is frozen
+ (after 9 PM) and can never be changed. Once a contract expires its snaps move to <a href="/snaps/expired">Expired Contract Snaps</a>.</div>
+{% endif %}
  <div class="grid" id="grid"></div>
 </div>
 <script>
+const EXPIRED = {{ 'true' if expired else 'false' }};
 let all = [];
 const nice = d => new Date(d+"T00:00:00Z").toLocaleDateString("en-IN",{weekday:"short",day:"2-digit",month:"short",year:"numeric",timeZone:"UTC"});
 function fill(sel, vals){ const s=document.getElementById(sel), cur=s.value;
   s.innerHTML = '<option value="">All</option>' + [...new Set(vals)].sort().map(v=>`<option ${v===cur?"selected":""}>${v}</option>`).join(""); }
+const card = x=>`
+    <div class="snap">
+      <a class="img" href="/snaps/file/${x.file}" target="_blank" title="Open full size"><img loading="lazy" src="/snaps/file/${x.file}" alt="${x.index} ${x.date}"></a>
+      <div class="meta"><div><b>${nice(x.date)}</b><br>${x.index} · expiry ${x.expiry} · ${x.kb} KB</div>
+        <a class="dl" href="/snaps/file/${x.file}?download=1">⬇ Download</a></div>
+    </div>`;
 function render(){
   const fi = document.getElementById("fi").value, fe = document.getElementById("fe").value;
   const list = all.filter(x => (!fi || x.index===fi) && (!fe || x.expiry===fe));
+  if (EXPIRED) {                                   // grouped by expiry, each with a ZIP download
+    const groups = {};
+    list.forEach(x => (groups[x.index+"|"+x.expiry] ||= []).push(x));
+    const keys = Object.keys(groups).sort((a,b)=>b.split("|")[1].localeCompare(a.split("|")[1]));
+    document.getElementById("grid").style.display = "block";
+    document.getElementById("grid").innerHTML = keys.length ? keys.map(k=>{ const [i,e] = k.split("|"), g = groups[k];
+      return `<div class="group"><div class="ghd"><b>${i} · expired ${nice(e)}</b> <span>${g.length} snap${g.length>1?"s":""}</span>
+        <a class="zip" href="/snaps/zip?index=${encodeURIComponent(i)}&expiry=${e}">⬇ Download all (ZIP)</a></div>
+        <div class="grid">${g.map(card).join("")}</div></div>`; }).join("")
+      : `<div class="empty">No expired contracts yet. Once an expiry date passes, its snaps appear here.</div>`;
+    return;
+  }
   document.getElementById("grid").innerHTML = list.length ? list.map(x=>`
     <div class="snap">
       <a class="img" href="/snaps/file/${x.file}" target="_blank" title="Open full size"><img loading="lazy" src="/snaps/file/${x.file}" alt="${x.index} ${x.date}"></a>
@@ -46,7 +73,7 @@ function render(){
     </div>`).join("") : `<div class="empty">No snaps yet. Open the End of Day tab after 9 PM on a trading day and the day's picture is saved here.</div>`;
 }
 (async()=>{
-  all = await (await fetch("/api/snaps")).json();
+  all = await (await fetch("/api/snaps?state=" + (EXPIRED ? "expired" : "active"))).json();
   fill("fi", all.map(x=>x.index)); fill("fe", all.map(x=>x.expiry)); render();
 })();
 document.getElementById("fi").onchange = render;

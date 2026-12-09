@@ -33,7 +33,7 @@
  <button class="sec" onclick="load()">Refresh prices</button>
  <label style="font-size:13px"><input type="checkbox" id="auto" checked> auto-refresh every 30s</label>
  <a href="/settings" style="margin-left:auto;color:#fff;font-weight:bold">&#9881; Broker settings ({{broker_name}})</a></header>
-<nav class="tabs"><a href="/">End of Day</a><a href="/live">Live Market</a><a href="/strategy">Strategy Payoff</a><a href="/ledger" class="on">Paper Trade Ledger</a><a href="/snaps">Snap of Option Charts</a><a href="/logout" style="margin-left:auto">Log out</a></nav>
+<nav class="tabs"><a href="/">End of Day</a><a href="/live">Live Market</a><a href="/strategy">Strategy Payoff</a><a href="/ledger" class="on">Paper Trade Ledger</a><a href="/snaps">Snap of Option Charts</a><a href="/snaps/expired">Expired Contract Snaps</a><a href="/logout" style="margin-left:auto">Log out</a></nav>
 <div class="wrap">
  {% if demo %}<div class="panel note">Broker not connected: open trades are valued with the saved End-of-Day prices, so P&amp;L will not move until you connect a broker.</div>{% endif %}
  <div class="panel"><h2>Summary</h2>

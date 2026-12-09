@@ -64,6 +64,17 @@
   td.crossed{animation:blink .6s ease-in-out 6}
   @keyframes blink{50%{outline:3px solid #facc15;filter:brightness(1.35)}}
   #ltpnote{margin:0 20px 8px;font-size:12px;color:#444}
+  /* ALL EXPIRIES summary */
+  .allexp{margin:0 20px 12px;background:#fff;border:1px solid #dde2ea;border-radius:8px;padding:10px 12px}
+  .allhd{font-size:14px;color:#1f3c88;margin-bottom:6px}
+  .allwrap{overflow-x:auto}
+  #alltbl{min-width:1100px;font-size:12px}
+  #alltbl th{background:#1f3c88;color:#fff}
+  #alltbl tbody tr{cursor:pointer}
+  #alltbl tbody tr:hover td{background:#eef3ff}
+  #alltbl tr.cur td{background:#fff4e5;font-weight:bold}
+  #alltbl td.exp{text-align:left;font-weight:bold;color:#1f3c88}
+  .note2{font-size:12px;color:#555;font-weight:normal}
   th.bepc,td.bepc{text-align:center;background:#f5effc;color:#5b21b6;font-weight:bold}
   td.bepc.mid{background:#ece0fa}
   th.synl,td.synl{text-align:center;background:#fdecec;color:#9f1239;font-weight:bold}
@@ -98,7 +109,7 @@
   <a href="/live" class="{{ 'on' if mode=='live' else '' }}">Live Market</a>
   <a href="/strategy" class="{{ 'on' if mode=='strategy' else '' }}">Strategy Payoff</a>
   <a href="/ledger">Paper Trade Ledger</a>
-  <a href="/snaps">Snap of Option Charts</a>
+  <a href="/snaps">Snap of Option Charts</a><a href="/snaps/expired">Expired Contract Snaps</a>
 <a href="/logout" style="margin-left:auto">Log out</a></nav>
 {% if demo %}<div class="demo">Broker not connected yet (open "Broker settings"): showing saved EOD files from the "eod_data" folder if any, otherwise made-up demo numbers. Pick your broker and enter your API details in "Broker settings" to fetch real data yourself.</div>{% endif %}
 <div class="info"><span>Underlying: <b id="spot">-</b></span><span>ATM strike: <b id="atm" style="color:#1f3c88">-</b></span><span>Synthetic future (ATM): <b id="synatm" style="color:#0b6b2b">-</b></span><span>Control strike(s): <b id="ctrl" style="color:#7b2cbf">-</b></span><span>Updated: <b id="time">-</b></span></div>
@@ -123,6 +134,16 @@ Synthetic future: Call side = Strike + Call intrinsic &nbsp;|&nbsp; Put side = S
 Synthetic future HIGH: if Call High &gt; Put Low → Call side = Strike + (Call High − Put Low), else Put side = Strike − (Put Low − Call High). &nbsp;
 Synthetic future LOW: if Put High &gt; Call Low → Put side = Strike − (Put High − Call Low), else Call side = Strike + (Call Low − Put High). &nbsp;
 Premium BEPs (next to the strike, premiums only): P High Low BEP = (higher High + lower Low) ÷ 2 &nbsp;|&nbsp; P High BEP = (Call High + Put High) ÷ 2 &nbsp;|&nbsp; P Low BEP = (Call Low + Put Low) ÷ 2.</div>
+{% if mode=='eod' %}
+<div class="allexp" id="allexp">
+  <div class="allhd"><b>ALL EXPIRIES</b> <span id="allday"></span> <span id="allfreeze" class="note2"></span></div>
+  <div class="allwrap"><table id="alltbl"><thead><tr>
+    <th>Expiry</th><th>ATM</th><th>Call / Put close</th><th>Synthetic<br>Future</th><th>Syn Fut<br>High</th><th>Syn Fut<br>Low</th>
+    <th>BEP High</th><th>BEP Mid</th><th>BEP Low</th><th>P High Low<br>BEP (ATM)</th><th>Triangle<br>(common · corners)</th><th>Wide range<br>(common · corners)</th><th>Snap</th>
+  </tr></thead><tbody id="allrows"><tr><td colspan="13">Loading…</td></tr></tbody></table></div>
+  <div class="note2">Click a row to open that expiry. Every available expiry is frozen automatically after 9 PM IST.</div>
+</div>
+{% endif %}
 <div id="err"></div>
 {% if mode=='live' %}<div id="ltpnote"></div>{% endif %}
 
@@ -167,12 +188,21 @@ Premium BEPs (next to the strike, premiums only): P High Low BEP = (higher High 
 const fmt = v => (v===null||v===undefined||v==="") ? "-" : Number(v).toFixed(2);
 const err = m => document.getElementById("err").textContent = m || "";
 
+// ALL available expiries (End of Day tab also lists every expiry already frozen here)
+const URLP = new URLSearchParams(location.search);
+const SNAPONLY = URLP.get("snaponly") === "1";              // hidden helper page that only makes a snap
+const todayIST = () => new Date(Date.now() + 5.5*3600*1000).toISOString().slice(0,10);
 async function loadExpiries(){
   const idx = document.getElementById("index").value;
-  const r = await fetch("/api/expiries?index="+idx); const d = await r.json();
+  const r = await fetch("/api/expiries?index="+idx+"&all=1"); const d = await r.json();
   if(d.error){ err(d.error); return; }
-  document.getElementById("expiry").innerHTML = d.map(e=>`<option>${e}</option>`).join("");
+  const t = todayIST(), want = URLP.get("expiry");
+  document.getElementById("expiry").innerHTML = d.map(e=>`<option value="${e}">${e}${e < t ? "  (expired)" : ""}</option>`).join("");
+  // default: the URL's expiry, else the nearest one that has not expired yet
+  const pick = (want && d.includes(want)) ? want : (d.find(e => e >= t) || d[d.length-1]);
+  if (pick) document.getElementById("expiry").value = pick;
   loadChain();
+  if (MODE==="eod" && !SNAPONLY) loadSummary();
 }
 
 const MODE = "{{mode}}";     // "eod" = End of Day tab, "live" = Live Market tab
@@ -355,6 +385,9 @@ function ltpCls(strike, side, ltp, level){
 // on the server. Later visits see it already exists and do nothing.
 let snapBusy = false;
 async function maybeSnap(d){
+  try { await makeSnap(d); } finally { if (SNAPONLY && window.parent !== window) window.parent.postMessage("snap-done", location.origin); }
+}
+async function makeSnap(d){
   if (MODE!=="eod" || !d.frozen || !d.trade_date || snapBusy || typeof html2canvas==="undefined") return;
   const q = `index=${encodeURIComponent(document.getElementById("index").value)}&expiry=${d.expiry}&date=${d.trade_date}`;
   try {
@@ -366,12 +399,67 @@ async function maybeSnap(d){
     wrap.style.overflow = "visible";                           // capture the whole wide table
     const W = Math.max(document.documentElement.scrollWidth, document.body.scrollWidth);
     const canvas = await html2canvas(document.body, { backgroundColor:"#f4f6f9", scale:1, width:W, windowWidth:W,
-        ignoreElements: el => el.tagName==="HEADER" || el.classList.contains("tabs") || el.classList.contains("demo") });
+        ignoreElements: el => el.tagName==="HEADER" || el.classList.contains("tabs") || el.classList.contains("demo") || el.classList.contains("allexp") || el.tagName==="IFRAME" });
     wrap.style.overflow = old;
     const blob = await new Promise(r=>canvas.toBlob(r, "image/png"));
     await fetch("/api/snaps?"+q, {method:"POST", headers:{"Content-Type":"image/png"}, body: blob});
   } catch(e){ console.log("snap failed", e); }
   finally { snapBusy = false; }
+}
+
+// ================= ALL EXPIRIES SUMMARY =================
+let summary = null;
+async function loadSummary(){
+  const idx = document.getElementById("index").value;
+  const r = await fetch("/api/eod/summary?index="+idx); summary = await r.json();
+  if (summary.error) return;
+  const t = todayIST(), cur = document.getElementById("expiry").value;
+  document.getElementById("allday").textContent = summary.trade_date ? `— frozen trading day ${summary.trade_date} (${summary.rows.length} expiries)` : "— nothing frozen yet";
+  const fz = summary.freeze;
+  document.getElementById("allfreeze").textContent = fz && fz.running ? `· freezing all expiries for ${fz.trade_date}: ${fz.done}/${fz.total} done…`
+      : fz && fz.failed && fz.failed.length ? `· could not freeze: ${fz.failed.join(", ")}` : "";
+  document.getElementById("allrows").innerHTML = summary.rows.length ? summary.rows.map(x=>`
+    <tr class="${x.expiry===cur?"cur":""}" onclick="pickExpiry('${x.expiry}')">
+      <td class="exp">${x.expiry}${x.expiry < t ? " <span class='note2'>(expired)</span>" : ""}</td>
+      <td>${x.atm ?? "-"}</td><td>${fmt(x.atm_call)} / ${fmt(x.atm_put)}</td>
+      <td>${fmt(x.synthetic)}</td><td>${fmt(x.syn_high)}</td><td>${fmt(x.syn_low)}</td>
+      <td>${fmt(x.bep_high)}</td><td>${fmt(x.bep_mid)}</td><td>${fmt(x.bep_low)}</td>
+      <td>${x.p_hl_bep==null ? "-" : (Math.round(x.p_hl_bep*100+1e-7)/100).toFixed(2)}</td>
+      <td>${x.tri_common ?? "-"} · ${x.tri_call ?? "-"} CE / ${x.tri_put ?? "-"} PE</td>
+      <td>${x.wide_common ?? "-"} · ${x.wide_call ?? "-"} CE / ${x.wide_put ?? "-"} PE</td>
+      <td>${x.has_snap ? `<a href="/snaps" onclick="event.stopPropagation()">✔ saved</a>` : "…"}</td></tr>`).join("")
+    : `<tr><td colspan="13">No frozen data yet. After 9 PM IST every available expiry is frozen automatically.</td></tr>`;
+  snapAllMissing();
+  if (fz && fz.running) setTimeout(loadSummary, 20000);     // follow the background freeze
+}
+function pickExpiry(e){
+  document.getElementById("expiry").value = e;
+  loadChain();
+  document.querySelectorAll("#alltbl tbody tr").forEach(tr=>tr.classList.toggle("cur", tr.querySelector(".exp").textContent.startsWith(e)));
+}
+
+// ---- make the PNG snap of EVERY frozen expiry, one at a time, in a hidden helper page ----
+let snapQueueRunning = false;
+async function snapAllMissing(){
+  if (MODE!=="eod" || SNAPONLY || snapQueueRunning || !summary || !summary.trade_date) return;
+  const idx = document.getElementById("index").value;
+  const todo = summary.rows.filter(x=>!x.has_snap).map(x=>x.expiry);
+  if (!todo.length) return;
+  snapQueueRunning = true;
+  for (const e of todo){
+    await new Promise(resolve=>{
+      const f = document.createElement("iframe");
+      f.style.cssText = "position:absolute;left:-30000px;top:0;width:1800px;height:1200px;border:0";
+      const done = ev => { if (ev.source === f.contentWindow) finish(); };
+      const timer = setTimeout(()=>finish(), 90000);          // give up on one after 90 s
+      function finish(){ clearTimeout(timer); window.removeEventListener("message", done); f.remove(); resolve(); }
+      window.addEventListener("message", done);
+      f.src = `/?snaponly=1&expiry=${encodeURIComponent(e)}&index=${encodeURIComponent(idx)}`;
+      document.body.appendChild(f);
+    });
+  }
+  snapQueueRunning = false;
+  loadSummary();
 }
 
 // ================= 3 SMALL CARDS =================
@@ -477,7 +565,13 @@ function drawTriangle(d, atm, row, prem, P, wide){
 }
 
 document.getElementById("index").onchange = loadExpiries;
-document.getElementById("expiry").onchange = loadChain;
+document.getElementById("expiry").onchange = () => {
+  loadChain();
+  const e = document.getElementById("expiry").value;
+  document.querySelectorAll("#alltbl tbody tr").forEach(tr=>{ const c = tr.querySelector(".exp"); tr.classList.toggle("cur", !!c && c.textContent.startsWith(e)); });
+};
+if (URLP.get("index") && [...document.getElementById("index").options].some(o=>o.value===URLP.get("index")))
+  document.getElementById("index").value = URLP.get("index");
 document.getElementById("premium").onchange = loadChain;
 setInterval(()=>{ if(document.getElementById("auto").checked) loadChain(); }, {{refresh}}*1000);
 loadExpiries();

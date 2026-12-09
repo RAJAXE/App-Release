@@ -52,6 +52,11 @@ const FUTURES_EXPIRY      = { NIFTY: "2026-12-29" };
 const INDICES = { NIFTY: 13, BANKNIFTY: 25, FINNIFTY: 27, MIDCPNIFTY: 442 };
 const DEFAULT_INDEX = "NIFTY";
 
+// ALL EXPIRIES: after FREEZE_TIME the server freezes the EOD data of EVERY available expiry of
+// these indices by itself (even ones nobody opened). Takes a few minutes (broker rate limits).
+const FREEZE_INDICES      = ["NIFTY"];   // add "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY" if you want them too
+const MAX_FREEZE_EXPIRIES = 0;           // 0 = all available expiries; e.g. 6 = only the nearest 6
+
 // Lot sizes for the Strategy tab  (!! check NSE's current lot sizes)
 const LOT_SIZES = { NIFTY: 65, BANKNIFTY: 30, FINNIFTY: 60, MIDCPNIFTY: 120 };
 // ---------------------------------------------------------------------
@@ -87,7 +92,8 @@ const writeJSON = (f, v) => fs.writeFileSync(f, JSON.stringify(v, null, 1));
 // INDIAN TIME HELPERS (the server may run in another time zone)
 // =====================================================================
 function istNow() {
-  const d = new Date(Date.now() + 5.5 * 3600 * 1000);       // shift to IST, then read UTC fields
+  const d = process.env.OC_TEST_NOW ? new Date(process.env.OC_TEST_NOW + "Z")   // testing only: a fixed IST time
+                                     : new Date(Date.now() + 5.5 * 3600 * 1000);   // shift to IST, then read UTC fields
   const date = d.toISOString().slice(0, 10);
   const weekday = (d.getUTCDay() + 6) % 7;                   // Monday = 0 ... Sunday = 6
   const minutes = d.getUTCHours() * 60 + d.getUTCMinutes();
@@ -384,16 +390,26 @@ function latestSnapshot(index, expiry) {
   return files.length ? readJSON(path.join(SNAPSHOT_FOLDER, files.at(-1)), null) : null;
 }
 
-async function getExpiries(index) {
-  if (!isDemo() && BROKER() === "zerodha") return zerodhaExpiries(index);
-  if (!isDemo() && BROKER() === "upstox") return upstoxExpiries(index);
+/** Expiries that already have frozen EOD data on this server. */
+const savedExpiries = (index) => [...new Set(fs.readdirSync(SNAPSHOT_FOLDER).filter((f) => f.startsWith(index + "_") && f.endsWith(".json")).map((f) => f.split("_")[1]))].sort();
+
+/** Every expiry the broker offers right now. */
+async function brokerExpiries(index) {
+  if (BROKER() === "zerodha") return zerodhaExpiries(index);
+  if (BROKER() === "upstox") return upstoxExpiries(index);
+  return (await dhanPost("/optionchain/expirylist", { UnderlyingScrip: INDICES[index], UnderlyingSeg: "IDX_I" })).data || [];
+}
+
+/** withSaved = true (End of Day tab): ALL available expiries + every expiry already frozen here. */
+async function getExpiries(index, withSaved = false) {
+  const saved = savedExpiries(index);
   if (isDemo()) {
-    const saved = [...new Set(fs.readdirSync(SNAPSHOT_FOLDER).filter((f) => f.startsWith(index + "_")).map((f) => f.split("_")[1]))].sort();
     if (saved.length) return saved;                       // real saved EOD data
     const t = istNow().date, first = addDays(t, (1 - weekdayOf(t) + 7) % 7);
     return [0, 1, 2, 3].map((i) => addDays(first, 7 * i));  // fake: next 4 Tuesdays
   }
-  return (await dhanPost("/optionchain/expirylist", { UnderlyingScrip: INDICES[index], UnderlyingSeg: "IDX_I" })).data || [];
+  const live = await brokerExpiries(index);
+  return withSaved ? [...new Set([...live, ...saved])].sort() : live;
 }
 
 function liveChain(index, expiry, officialDate = null) {
@@ -465,6 +481,54 @@ async function getChain(index, expiry, live = false) {
   const d = await liveChain(index, expiry);
   d.note = `No frozen EOD data yet - this is LIVE data. Today's EOD copy is frozen after ${FREEZE_TIME} IST.`;
   return d;
+}
+
+
+// =====================================================================
+// FREEZE ALL EXPIRIES (background job after FREEZE_TIME)
+// =====================================================================
+const freezeStatus = {};                     // index -> {running, trade_date, done, total, failed, finished_at}
+async function freezeAllExpiries(index) {
+  const now = istNow();
+  if (isDemo() || eodWindowClosed(now) || (freezeStatus[index] || {}).running) return;
+  const tradeDate = lastTradingDay(now);
+  let list;
+  try { list = (await brokerExpiries(index)).filter((e) => e >= tradeDate).sort(); }
+  catch (e) { console.log("Freeze-all: could not get expiries:", e.message); return; }
+  if (MAX_FREEZE_EXPIRIES > 0) list = list.slice(0, MAX_FREEZE_EXPIRIES);
+  const todo = list.filter((e) => !fs.existsSync(snapshotPath(index, e, tradeDate)));
+  if (!todo.length) return;
+  const st = (freezeStatus[index] = { running: true, trade_date: tradeDate, done: list.length - todo.length, total: list.length, failed: [] });
+  console.log(`Freeze-all ${index} ${tradeDate}: ${todo.length} expiries to freeze`);
+  for (const e of todo) {
+    try { await getChain(index, e); st.done++; }
+    catch (err) { st.failed.push(e); console.log(`Freeze-all ${index} ${e} failed:`, err.message); }
+    await sleep(3500);                                       // Dhan: 1 option-chain call per 3 s
+  }
+  Object.assign(st, { running: false, finished_at: istNow().stamp });
+  console.log(`Freeze-all ${index} ${tradeDate}: done ${st.done}/${st.total}` + (st.failed.length ? `, failed ${st.failed.join(", ")}` : ""));
+}
+async function freezeAllTick() {
+  for (const i of FREEZE_INDICES) await freezeAllExpiries(i);
+}
+setTimeout(freezeAllTick, 20 * 1000);                        // shortly after start (catches a missed night)
+setInterval(freezeAllTick, 10 * 60 * 1000);                  // then every 10 minutes
+
+/** One row per frozen expiry of the latest frozen trading day: the key levels at its ATM. */
+function eodSummary(index) {
+  const files = fs.readdirSync(SNAPSHOT_FOLDER).filter((f) => f.startsWith(index + "_") && f.endsWith(".json"));
+  const dates = [...new Set(files.map((f) => f.replace(".json", "").split("_")[2]))].sort();
+  const day = dates.at(-1);
+  if (!day) return { trade_date: null, rows: [] };
+  const rows = files.filter((f) => f.endsWith(`_${day}.json`)).map((f) => {
+    const expiry = f.split("_")[1], d = readJSON(path.join(SNAPSHOT_FOLDER, f), {}), lv = levelsOf(d);
+    const r = (d.rows || []).find((x) => x.strike === lv.atm) || { ce: {}, pe: {} };
+    const ok = [r.ce.high, r.pe.high, r.ce.low, r.pe.low].every((v) => v != null);
+    return { expiry, spot: d.spot, ...lv,
+      p_hl_bep: ok ? (Math.max(r.ce.high, r.pe.high) + Math.min(r.ce.low, r.pe.low)) / 2 : null,
+      has_snap: fs.existsSync(path.join(SNAP_DIR, `${index}_${expiry}_${day}.png`)) };
+  }).sort((a, b) => a.expiry.localeCompare(b.expiry));
+  return { trade_date: day, rows, freeze: freezeStatus[index] || null };
 }
 
 
@@ -691,7 +755,12 @@ const wrap = (fn) => async (req, res) => { try { res.json(await fn(req, res)); }
 const indexOk = (i) => { if (!INDICES[i]) throw new Error("Unknown index"); return i; };
 const expiryOk = (e) => { if (!/^\d{4}-\d{2}-\d{2}$/.test(e || "")) throw new Error("Bad expiry"); return e; };
 
-app.get("/api/expiries", wrap((req) => getExpiries(indexOk(req.query.index || DEFAULT_INDEX))));
+app.get("/api/expiries", wrap((req) => getExpiries(indexOk(req.query.index || DEFAULT_INDEX), req.query.all === "1")));
+app.get("/api/eod/summary", wrap(async (req) => {
+  const index = indexOk(req.query.index || DEFAULT_INDEX);
+  if (FREEZE_INDICES.includes(index)) freezeAllExpiries(index).catch(() => {});   // nudge the job (no wait)
+  return eodSummary(index);
+}));
 app.get("/api/chain", wrap((req) => getChain(indexOk(req.query.index || DEFAULT_INDEX), expiryOk(req.query.expiry), req.query.live === "1")));
 
 // ---- broker settings ----
@@ -806,13 +875,19 @@ app.post("/api/paper/delete", (req, res) => { ledgerSave(ledgerLoad().filter((t)
 // index + expiry + trading day. Saved write-once and read-only, like the frozen data.
 const snapName = (i, e, d) => `${i}_${e}_${d}.png`;
 const snapKeyOk = (q) => INDICES[q.index] && /^\d{4}-\d{2}-\d{2}$/.test(q.expiry || "") && /^\d{4}-\d{2}-\d{2}$/.test(q.date || "");
-app.get("/snaps", (req, res) => view(res, "snaps.njk", commonCtx()));
+// Snaps of contracts that have not expired -> "Snap of Option Charts";
+// once the expiry date has passed they move to "Expired Contract Snaps" (/snaps/expired).
+app.get("/snaps", (req, res) => view(res, "snaps.njk", { ...commonCtx(), expired: false }));
+app.get("/snaps/expired", (req, res) => view(res, "snaps.njk", { ...commonCtx(), expired: true }));
 app.get("/api/snaps", (req, res) => {
   const list = fs.readdirSync(SNAP_DIR).filter((f) => /^[A-Z]+_\d{4}-\d{2}-\d{2}_\d{4}-\d{2}-\d{2}\.png$/.test(f)).map((f) => {
     const [index, expiry, date] = f.replace(".png", "").split("_");
     return { file: f, index, expiry, date, kb: Math.round(fs.statSync(path.join(SNAP_DIR, f)).size / 1024) };
   }).sort((a, b) => b.date.localeCompare(a.date) || a.index.localeCompare(b.index) || a.expiry.localeCompare(b.expiry));
-  res.json(list);
+  const today = istNow().date;
+  list.forEach((x) => (x.expired = x.expiry < today));
+  const state = req.query.state;                             // "active" / "expired" / (all)
+  res.json(state === "active" ? list.filter((x) => !x.expired) : state === "expired" ? list.filter((x) => x.expired) : list);
 });
 app.get("/api/snaps/has", (req, res) => {
   if (!snapKeyOk(req.query)) return res.status(400).json({ error: "bad key" });
@@ -837,6 +912,37 @@ app.get("/snaps/file/:name", (req, res) => {
   if (!fs.existsSync(f)) return res.status(404).end();
   if (req.query.download) res.setHeader("Content-Disposition", `attachment; filename="${n}"`);
   res.sendFile(f);
+});
+const CRC_TABLE = Array.from({ length: 256 }, (_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; });
+const crc32 = (buf) => { let c = 0xffffffff; for (const b of buf) c = CRC_TABLE[(c ^ b) & 0xff] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+/** Tiny ZIP writer (files stored without compression - PNGs are already compressed). */
+function makeZip(files) {                                    // files: [{name, data(Buffer)}]
+  const parts = [], central = []; let offset = 0;
+  for (const f of files) {
+    const name = Buffer.from(f.name), crc = crc32(f.data), size = f.data.length;
+    const lh = Buffer.alloc(30); lh.writeUInt32LE(0x04034b50, 0); lh.writeUInt16LE(20, 4); lh.writeUInt16LE(0, 6); lh.writeUInt16LE(0, 8);
+    lh.writeUInt32LE(0, 10); lh.writeUInt32LE(crc, 14); lh.writeUInt32LE(size, 18); lh.writeUInt32LE(size, 22); lh.writeUInt16LE(name.length, 26); lh.writeUInt16LE(0, 28);
+    parts.push(lh, name, f.data);
+    const ch = Buffer.alloc(46); ch.writeUInt32LE(0x02014b50, 0); ch.writeUInt16LE(20, 4); ch.writeUInt16LE(20, 6); ch.writeUInt16LE(0, 8); ch.writeUInt16LE(0, 10);
+    ch.writeUInt32LE(0, 12); ch.writeUInt32LE(crc, 16); ch.writeUInt32LE(size, 20); ch.writeUInt32LE(size, 24); ch.writeUInt16LE(name.length, 28);
+    ch.writeUInt16LE(0, 30); ch.writeUInt16LE(0, 32); ch.writeUInt16LE(0, 34); ch.writeUInt16LE(0, 36); ch.writeUInt32LE(0, 38); ch.writeUInt32LE(offset, 42);
+    central.push(ch, name);
+    offset += 30 + name.length + size;
+  }
+  const cd = Buffer.concat(central), end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(0, 4); end.writeUInt16LE(0, 6); end.writeUInt16LE(files.length, 8); end.writeUInt16LE(files.length, 10);
+  end.writeUInt32LE(cd.length, 12); end.writeUInt32LE(offset, 16); end.writeUInt16LE(0, 20);
+  return Buffer.concat([...parts, cd, end]);
+}
+app.get("/snaps/zip", (req, res) => {
+  const { index, expiry } = req.query;
+  if (!INDICES[index] || !/^\d{4}-\d{2}-\d{2}$/.test(expiry || "")) return res.status(400).end();
+  const names = fs.readdirSync(SNAP_DIR).filter((f) => f.startsWith(`${index}_${expiry}_`) && f.endsWith(".png")).sort();
+  if (!names.length) return res.status(404).send("No snaps for that expiry.");
+  const zip = makeZip(names.map((n) => ({ name: n, data: fs.readFileSync(path.join(SNAP_DIR, n)) })));
+  res.setHeader("Content-Type", "application/zip");
+  res.setHeader("Content-Disposition", `attachment; filename="${index}_expiry_${expiry}_snaps.zip"`);
+  res.send(zip);
 });
 app.get("/vendor/html2canvas.min.js", (req, res) => res.sendFile(require.resolve("html2canvas/dist/html2canvas.min.js")));
 
