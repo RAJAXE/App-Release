@@ -199,14 +199,20 @@ const err = m => document.getElementById("err").textContent = m || "";
 const URLP = new URLSearchParams(location.search);
 const SNAPONLY = URLP.get("snaponly") === "1";              // hidden helper page that only makes a snap
 const todayIST = () => new Date(Date.now() + 5.5*3600*1000).toISOString().slice(0,10);
+// A contract has expired once its expiry day's market closes (3:30 PM IST).
+const nowISTmin = () => { const d = new Date(Date.now() + 5.5*3600*1000); return d.getUTCHours()*60 + d.getUTCMinutes(); };
+const isExpired = e => e < todayIST() || (e === todayIST() && nowISTmin() >= 15*60 + 30);
 async function loadExpiries(){
   const idx = document.getElementById("index").value;
-  const r = await fetch("/api/expiries?index="+idx+"&all=1"); const d = await r.json();
+  // End of Day also lists older frozen (expired) contracts; Live lists only the broker's live contracts
+  const r = await fetch("/api/expiries?index="+idx+(MODE==="eod" ? "&all=1" : "")); const d = await r.json();
   if(d.error){ err(d.error); return; }
   const t = todayIST(), want = URLP.get("expiry");
-  document.getElementById("expiry").innerHTML = d.map(e=>`<option value="${e}">${e}${e < t ? "  (expired)" : ""}</option>`).join("");
+  document.getElementById("expiry").innerHTML = d.map(e=>`<option value="${e}">${e}${isExpired(e) ? "  (expired)" : ""}</option>`).join("");
   // default: the URL's expiry, else the nearest one that has not expired yet
-  const pick = (want && d.includes(want)) ? want : (d.find(e => e >= t) || d[d.length-1]);
+  // DEFAULT = the current WEEKLY contract: the nearest expiry that is still trading
+  // (on expiry day it moves to the next weekly at 3:30 PM). An expiry in the address wins.
+  const pick = (want && d.includes(want)) ? want : (d.find(e => !isExpired(e)) || d[d.length-1]);
   if (pick) document.getElementById("expiry").value = pick;
   loadChain();
   if (MODE==="eod" && !SNAPONLY) loadSummary();
@@ -435,7 +441,7 @@ async function loadSummary(){
       : fz && fz.failed && fz.failed.length ? `· could not freeze: ${fz.failed.join(", ")}` : "";
   document.getElementById("allrows").innerHTML = summary.rows.length ? summary.rows.map(x=>`
     <tr class="${x.expiry===cur?"cur":""}" onclick="pickExpiry('${x.expiry}')">
-      <td class="exp">${x.expiry}${x.expiry < t ? " <span class='note2'>(expired)</span>" : ""}</td>
+      <td class="exp">${x.expiry}${isExpired(x.expiry) ? " <span class='note2'>(expired)</span>" : ""}</td>
       <td>${x.atm ?? "-"}</td><td>${fmt(x.atm_call)} / ${fmt(x.atm_put)}</td>
       <td>${fmt(x.synthetic)}</td><td>${fmt(x.syn_high)}</td><td>${fmt(x.syn_low)}</td>
       <td>${fmt(x.bep_high)}</td><td>${fmt(x.bep_mid)}</td><td>${fmt(x.bep_low)}</td>

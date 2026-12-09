@@ -964,7 +964,8 @@ app.get("/api/snaps", (req, res) => {
     return { file: f, index, expiry, date, kb: Math.round(fs.statSync(path.join(SNAP_DIR, f)).size / 1024) };
   }).sort((a, b) => b.date.localeCompare(a.date) || a.index.localeCompare(b.index) || a.expiry.localeCompare(b.expiry));
   const today = istNow().date;
-  list.forEach((x) => (x.expired = x.expiry < today));
+  const now = istNow();                                      // expired once expiry day's market closes (3:30 PM)
+  list.forEach((x) => (x.expired = x.expiry < today || (x.expiry === today && now.minutes >= 15 * 60 + 30)));
   const state = req.query.state;                             // "active" / "expired" / (all)
   res.json(state === "active" ? list.filter((x) => !x.expired) : state === "expired" ? list.filter((x) => x.expired) : list);
 });
