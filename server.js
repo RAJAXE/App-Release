@@ -47,6 +47,9 @@ const AUTO_REFRESH_SECONDS = 30;  // live refresh (don't go below 5: Dhan allows
 const FUTURES_SECURITY_ID = { NIFTY: 58875 };            // NIFTY Dec-2026 futures
 const FUTURES_EXPIRY      = { NIFTY: "2026-12-29" };
 
+// INDIA VIX (shown as a card). Dhan's security ID for INDIA VIX in the IDX_I segment:
+const VIX_DHAN_ID = 21;          // !! if the VIX card stays empty with Dhan, check this ID in Dhan's instrument list
+
 // Index name -> Dhan's ID for that index
 const INDICES = { NIFTY: 13, BANKNIFTY: 25, FINNIFTY: 27, MIDCPNIFTY: 442 };
 const DEFAULT_INDEX = "NIFTY";
@@ -170,7 +173,7 @@ async function dhanHighLow(ids) {
   const out = {};
   for (const [sid, info] of Object.entries((data.data || {}).NSE_FNO || {})) {
     const o = info.ohlc || {};
-    out[String(sid)] = { high: o.high, low: o.low, ltp: info.last_price, prev_close: o.close };
+    out[String(sid)] = { open: o.open, high: o.high, low: o.low, ltp: info.last_price, prev_close: o.close };
   }
   return out;
 }
@@ -181,9 +184,40 @@ async function dhanOfficialEod(securityId, instrument, day) {
     const r = await dhanPost("/charts/historical", {
       securityId: String(securityId), exchangeSegment: "NSE_FNO", instrument, expiryCode: 0, oi: false,
       fromDate: day, toDate: addDays(day, 1) });
-    if (r.close && r.close.length) return { high: r.high.at(-1), low: r.low.at(-1), close: r.close.at(-1) };
+    if (r.close && r.close.length) return { open: r.open ? r.open.at(-1) : undefined, high: r.high.at(-1), low: r.low.at(-1), close: r.close.at(-1) };
   } catch (e) { console.log("Official close not available for", securityId, ":", e.message); }
   return {};
+}
+
+/** Index (NIFTY, INDIA VIX ...) value, today's open / high / low and YESTERDAY's close.
+ *  officialDate = "YYYY-MM-DD": that day's official daily candle + the candle before it. */
+const idxCache = new Map();
+async function dhanIndexStats(secId, officialDate) {
+  const day = officialDate || istNow().date;
+  const key = secId + "|" + day + "|" + (officialDate ? "eod" : "live");
+  const hit = idxCache.get(key);
+  if (hit && (officialDate || Date.now() - hit.t < 60000)) return hit.v;
+  const out = {};
+  let candles = [];
+  try {
+    const r = await dhanPost("/charts/historical", { securityId: String(secId), exchangeSegment: "IDX_I", instrument: "INDEX",
+      expiryCode: 0, oi: false, fromDate: addDays(day, -14), toDate: addDays(day, 1) });
+    candles = (r.timestamp || []).map((t, i) => ({ date: new Date((t + 19800) * 1000).toISOString().slice(0, 10),
+      open: r.open[i], high: r.high[i], low: r.low[i], close: r.close[i] }));
+  } catch (e) { console.log("Index daily candles not available for", secId, ":", e.message); }
+  const before = candles.filter((c) => c.date < day);
+  if (before.length) out.prev_close = before.at(-1).close;
+  const today = candles.find((c) => c.date === day);
+  if (officialDate && today) Object.assign(out, { value: today.close, open: today.open, high: today.high, low: today.low });
+  if (!officialDate || !today) {                               // live value from the quote
+    try {
+      const q = await dhanPost("/marketfeed/ohlc", { IDX_I: [Number(secId)] });
+      const info = ((q.data || {}).IDX_I || {})[String(secId)] || {}, o = info.ohlc || {};
+      Object.assign(out, { value: info.last_price, open: o.open, high: o.high, low: o.low });
+    } catch (e) { console.log("Index quote not available for", secId, ":", e.message); }
+  }
+  idxCache.set(key, { t: Date.now(), v: out });
+  return out;
 }
 
 function pickNear(strikes, spot) {
@@ -207,7 +241,7 @@ async function dhanChain(index, expiry, officialDate) {
 
   const side = (opt) => {
     opt = opt || {}; const x = hl[String(opt.security_id || "")] || {};
-    return { prev_close: x.prev_close ?? opt.previous_close_price, high: x.high, low: x.low, close: opt.last_price };
+    return { prev_close: x.prev_close ?? opt.previous_close_price, open: x.open, high: x.high, low: x.low, close: opt.last_price };
   };
   const rows = strikes.map((k) => ({ strike: k, ce: side(raw[keyOf[k]].ce), pe: side(raw[keyOf[k]].pe) }));
 
@@ -224,16 +258,23 @@ async function dhanChain(index, expiry, officialDate) {
   }
   const out = { spot, rows, close_type: officialDate ? "official" : "ltp" };
 
+  // index + INDIA VIX: value, today's open, yesterday's close
+  const sp = await dhanIndexStats(INDICES[index], officialDate);
+  if (sp.value != null) out.spot = sp.value;
+  Object.assign(out, { spot_open: sp.open, spot_high: sp.high, spot_low: sp.low, spot_prev_close: sp.prev_close });
+  const vx = await dhanIndexStats(VIX_DHAN_ID, officialDate);
+  Object.assign(out, { vix: vx.value, vix_open: vx.open, vix_high: vx.high, vix_low: vx.low, vix_prev_close: vx.prev_close });
+
   const fid = FUTURES_SECURITY_ID[index];
   if (fid) {
     try {
       const f = await dhanPost("/marketfeed/ohlc", { NSE_FNO: [fid] });
       const info = ((f.data || {}).NSE_FNO || {})[String(fid)] || {}, fo = info.ohlc || {};
-      Object.assign(out, { future: info.last_price, future_high: fo.high, future_low: fo.low,
+      Object.assign(out, { future: info.last_price, future_open: fo.open, future_high: fo.high, future_low: fo.low,
                            future_prev_close: fo.close, future_expiry: FUTURES_EXPIRY[index] });
       if (officialDate) {
         const eod = await dhanOfficialEod(fid, "FUTIDX", officialDate);
-        if (eod.close != null) Object.assign(out, { future_ltp: out.future, future: eod.close, future_high: eod.high, future_low: eod.low });
+        if (eod.close != null) Object.assign(out, { future_ltp: out.future, future: eod.close, future_open: eod.open ?? out.future_open, future_high: eod.high, future_low: eod.low });
       }
     } catch (e) { console.log("Could not fetch futures price:", e.message); }
   }
@@ -282,7 +323,7 @@ async function kiteQuote(keys) {
 async function kiteEod(token, day) {
   try {
     const c = (await kiteGet(`/instruments/historical/${token}/day`, [["from", `${day} 00:00:00`], ["to", `${day} 23:59:59`]])).candles;
-    if (c && c.length) return { high: c.at(-1)[2], low: c.at(-1)[3], close: c.at(-1)[4] };
+    if (c && c.length) return { open: c.at(-1)[1], high: c.at(-1)[2], low: c.at(-1)[3], close: c.at(-1)[4] };
   } catch (e) { console.log("Zerodha daily candle not available:", e.message); }
   return {};
 }
@@ -303,7 +344,7 @@ async function zerodhaChain(index, expiry, officialDate) {
   const side = async (k, t) => {
     const r = by[k][t]; if (!r) return {};
     const d = q["NFO:" + r.tradingsymbol] || {}, o = d.ohlc || {};
-    const res = { prev_close: o.close, high: o.high, low: o.low, close: d.last_price };
+    const res = { prev_close: o.close, open: o.open, high: o.high, low: o.low, close: d.last_price };
     if (officialDate) {
       const eod = await kiteEod(r.instrument_token, officialDate);
       if (eod.close != null) { res.ltp = res.close; Object.assign(res, eod); }
@@ -314,11 +355,17 @@ async function zerodhaChain(index, expiry, officialDate) {
   const rows = [];
   for (const k of strikes) rows.push({ strike: k, ce: await side(k, "CE"), pe: await side(k, "PE") });
   const out = { spot, rows, close_type: officialDate ? "official" : "ltp" };
+  // index + INDIA VIX (Kite quote: ohlc.close = yesterday's close)
+  try {
+    const iq = await kiteQuote([key, "NSE:INDIA VIX"]), a = iq[key] || {}, v = iq["NSE:INDIA VIX"] || {};
+    Object.assign(out, { spot_open: (a.ohlc || {}).open, spot_prev_close: (a.ohlc || {}).close,
+      vix: v.last_price, vix_open: (v.ohlc || {}).open, vix_prev_close: (v.ohlc || {}).close });
+  } catch (e) { console.log("Zerodha index / VIX quote failed:", e.message); }
 
   const futs = ins.filter((r) => r.name === index && r.instrument_type === "FUT" && r.expiry >= istNow().date).sort((a, b) => a.expiry.localeCompare(b.expiry));
   if (futs.length) {
     const f = futs[0], d = (await kiteQuote(["NFO:" + f.tradingsymbol]))["NFO:" + f.tradingsymbol] || {};
-    Object.assign(out, { future: d.last_price, future_expiry: f.expiry });
+    Object.assign(out, { future: d.last_price, future_open: (d.ohlc || {}).open, future_prev_close: (d.ohlc || {}).close, future_expiry: f.expiry });
     if (officialDate) { const eod = await kiteEod(f.instrument_token, officialDate); if (eod.close != null) Object.assign(out, { future_ltp: out.future, future: eod.close }); }
   }
   return out;
@@ -346,7 +393,7 @@ async function upstoxExpiries(index) {
 async function upstoxEod(key, day) {
   try {
     const c = (await upstoxGet(`/historical-candle/${encodeURIComponent(key)}/day/${day}/${day}`)).candles;
-    if (c && c.length) return { high: c[0][2], low: c[0][3], close: c[0][4] };
+    if (c && c.length) return { open: c[0][1], high: c[0][2], low: c[0][3], close: c[0][4] };
   } catch (e) { console.log("Upstox daily candle not available:", e.message); }
   return {};
 }
@@ -366,7 +413,7 @@ async function upstoxChain(index, expiry, officialDate) {
   const side = async (k, s) => {
     const o = by[k][s]; if (!o) return {};
     const md = o.market_data || {}, q = (ohlc[o.instrument_key] || {}).ohlc || {};
-    const res = { prev_close: md.close_price, high: q.high, low: q.low, close: md.ltp };
+    const res = { prev_close: md.close_price, open: q.open, high: q.high, low: q.low, close: md.ltp };
     if (officialDate) {
       const eod = await upstoxEod(o.instrument_key, officialDate);
       if (eod.close != null) { res.ltp = res.close; Object.assign(res, eod); }
@@ -376,7 +423,16 @@ async function upstoxChain(index, expiry, officialDate) {
   };
   const rows = [];
   for (const k of strikes) rows.push({ strike: k, ce: await side(k, "call_options"), pe: await side(k, "put_options") });
-  return { spot, rows, close_type: officialDate ? "official" : "ltp" };   // (Upstox: futures price not fetched yet)
+  const out = { spot, rows, close_type: officialDate ? "official" : "ltp" };   // (Upstox: futures price not fetched yet)
+  // index + INDIA VIX: yesterday's close = last price - net change
+  try {
+    const vk = "NSE_INDEX|India VIX", q = await upstoxGet("/market-quote/quotes", { instrument_key: `${UPSTOX_INDEX[index]},${vk}` });
+    const find = (k) => Object.values(q).find((v) => v.instrument_token === k) || {};
+    const a = find(UPSTOX_INDEX[index]), v = find(vk);
+    const pc = (x) => (x.last_price != null && x.net_change != null ? x.last_price - x.net_change : undefined);
+    Object.assign(out, { spot_open: (a.ohlc || {}).open, spot_prev_close: pc(a), vix: v.last_price, vix_open: (v.ohlc || {}).open, vix_prev_close: pc(v) });
+  } catch (e) { console.log("Upstox index / VIX quote failed:", e.message); }
+  return out;
 }
 
 
@@ -400,6 +456,17 @@ async function brokerExpiries(index) {
 }
 
 /** withSaved = true (End of Day tab): ALL available expiries + every expiry already frozen here. */
+/** Levels of the previous FROZEN trading day (same index + expiry), before `beforeDate`. */
+function prevLevels(index, expiry, beforeDate) {
+  const files = fs.readdirSync(SNAPSHOT_FOLDER).filter((f) => f.startsWith(`${index}_${expiry}_`) && f.endsWith(".json"))
+    .filter((f) => f.replace(".json", "").split("_")[2] < beforeDate).sort();
+  if (!files.length) return null;
+  const d = readJSON(path.join(SNAPSHOT_FOLDER, files.at(-1)), {}), lv = levelsOf(d);
+  return { trade_date: d.trade_date, spot: d.spot, vix: d.vix, future: d.future, synthetic: lv.synthetic,
+           bep_high: lv.bep_high, bep_mid: lv.bep_mid, bep_low: lv.bep_low, syn_low: lv.syn_low };
+}
+const withPrev = (d, index, expiry) => (d && d.rows && d.rows.length && d.trade_date ? { ...d, prev: prevLevels(index, expiry, d.trade_date) } : d);
+
 async function getExpiries(index, withSaved = false) {
   const saved = savedExpiries(index);
   if (isDemo()) {
@@ -447,8 +514,15 @@ async function getChain(index, expiry, live = false) {
       }
       return d;
     };
-    if (isDemo()) return addRef({ ...demoChain(index), note: "LIVE tab: broker not connected - these are MADE-UP demo numbers. Connect a broker in Broker settings." });
-    const d = addRef(await liveChain(index, expiry));
+    const addPrev = (d) => {
+      const pv = prevLevels(index, expiry, "9999-99-99");      // the last frozen day = "yesterday's close"
+      d.prev = pv;
+      if (pv) { if (d.spot_prev_close == null) d.spot_prev_close = pv.spot; if (d.vix_prev_close == null) d.vix_prev_close = pv.vix;
+                if (d.future_prev_close == null) d.future_prev_close = pv.future; }
+      return d;
+    };
+    if (isDemo()) return addPrev(addRef({ ...demoChain(index), note: "LIVE tab: broker not connected - these are MADE-UP demo numbers. Connect a broker in Broker settings." }));
+    const d = addPrev(addRef(await liveChain(index, expiry)));
     d.live = true;
     d.note = marketIsOpen(now) ? "LIVE MARKET DATA (refreshes automatically)"
       : "Market is closed - showing the last traded prices (not official closes). Use the End of Day tab for frozen official data.";
@@ -459,10 +533,10 @@ async function getChain(index, expiry, live = false) {
   // after FREEZE_TIME (9 PM IST, when NSE's official closes are out), and locked. During the next
   // day's live market it keeps showing that frozen copy; live prices appear only in the Live tab.
   const tradeDate = lastTradingDay(now), p = snapshotPath(index, expiry, tradeDate);
-  if (fs.existsSync(p)) return readJSON(p, {});                       // a) already frozen
+  if (fs.existsSync(p)) return withPrev(readJSON(p, {}), index, expiry);   // a) already frozen
   const notYet = () => ({ spot: null, rows: [], empty: true, expiry,
     note: `No frozen End of Day data for expiry ${expiry} yet. End of Day data is frozen after ${FREEZE_TIME} IST on each trading day (live prices are only in the Live Market tab).` });
-  if (isDemo()) return latestSnapshot(index, expiry) || notYet();     // b) nothing connected: saved data only
+  if (isDemo()) return withPrev(latestSnapshot(index, expiry), index, expiry) || notYet();   // b) nothing connected: saved data only
   if (!eodWindowClosed(now)) {                                        // c) after 9 PM / weekend -> fetch once & FREEZE
     if (!inFlight.has(p)) inFlight.set(p, (async () => {
       try {
@@ -477,9 +551,9 @@ async function getChain(index, expiry, live = false) {
         throw e;
       } finally { inFlight.delete(p); }
     })());
-    return inFlight.get(p);
+    return withPrev(await inFlight.get(p), index, expiry);
   }
-  const snap = latestSnapshot(index, expiry);                         // d) 9:15 AM - 9 PM -> last frozen day
+  const snap = withPrev(latestSnapshot(index, expiry), index, expiry);                         // d) 9:15 AM - 9 PM -> last frozen day
   if (snap) return { ...snap, note_pending: `Today's EOD data is frozen after ${FREEZE_TIME} IST.` };
   return notYet();                                                    //    nothing frozen yet: no live data here
 }

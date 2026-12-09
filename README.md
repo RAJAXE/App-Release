@@ -15,6 +15,10 @@ Six tabs: **End of Day** (frozen NSE official closes), **Live Market**, **Strate
   and **frozen at 9 PM IST**, locked (read-only) and never changed. All through the next day, while the
   market is live, the End of Day tab keeps showing that frozen copy; live prices appear **only** in the
   Live Market tab. An expiry with nothing frozen yet shows a message instead of any numbers.
+* **Cards**: Spot, **INDIA VIX**, Future, Synthetic Future and Break-Even, each with the change and
+  % change **vs yesterday's close** and **vs today's open** (Break-Even: vs the previous frozen day).
+  `VIX_DHAN_ID` (21) near the top of `server.js` is Dhan's ID for INDIA VIX - check it if the VIX card is empty.
+* **BEP High / Mid / Low cells in YELLOW** = value equal to or below the **synthetic low** at the ATM strike.
 * **Snap of Option Charts**: the first time the End of Day tab is opened after a day is frozen, a PNG
   picture of the page is saved for that date for **every frozen expiry** (made one by one in the
   background), also locked. Once a contract's expiry date has passed, its snaps move to

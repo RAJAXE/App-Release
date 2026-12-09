@@ -47,6 +47,11 @@
   .beptbl{border-collapse:collapse;min-width:0;width:100%;margin:4px 0;font-size:15px}
   .beptbl td{border:none;padding:2px 0;text-align:left}
   .beptbl td+td{text-align:right;font-weight:bold;font-size:18px;color:#7b2cbf}
+  .card.vix{border-left-color:#db2777}
+  .chg{font-size:12px;color:#444;line-height:1.55}
+  .chg b{font-weight:bold}
+  .chg .up,.bchg .up{color:#0b6b2b} .chg .dn,.bchg .dn{color:#b00020} .chg .na{color:#999}
+  .beptbl td.bchg{font-size:11px;font-weight:normal;text-align:right;color:#444;white-space:nowrap;padding-left:6px}
   .ok{color:#0b6b2b;font-weight:bold} .bad{color:#b00020;font-weight:bold}
   .frozen{margin:0 20px 8px;padding:8px 12px;background:#1f3c88;color:#fff;font-weight:bold;border-radius:4px;font-size:13px}
   /* CONTROL STRIKE = purple */
@@ -111,24 +116,26 @@
   <a href="/snaps">Snap of Option Charts</a><a href="/snaps/expired">Expired Contract Snaps</a>
 <a href="/logout" style="margin-left:auto">Log out</a></nav>
 {% if demo %}<div class="demo">Broker not connected yet (open "Broker settings"): showing saved EOD files from the "eod_data" folder if any, otherwise made-up demo numbers. Pick your broker and enter your API details in "Broker settings" to fetch real data yourself.</div>{% endif %}
-<div class="info"><span>Underlying: <b id="spot">-</b></span><span>ATM strike: <b id="atm" style="color:#1f3c88">-</b></span><span>Synthetic future (ATM): <b id="synatm" style="color:#0b6b2b">-</b></span><span>Control strike(s): <b id="ctrl" style="color:#7b2cbf">-</b></span><span>Updated: <b id="time">-</b></span></div>
+<div class="info"><span>Underlying: <b id="spot">-</b></span><span>ATM strike: <b id="atm" style="color:#1f3c88">-</b></span><span>Synthetic future (ATM): <b id="synatm" style="color:#0b6b2b">-</b></span><span>Synthetic low (ATM): <b id="synlow" style="color:#b45309">-</b></span><span>Control strike(s): <b id="ctrl" style="color:#7b2cbf">-</b></span><span>Updated: <b id="time">-</b></span></div>
 <div id="frozen" class="frozen" style="display:none"></div>
 <div class="cards">
-  <div class="card"><div class="lbl"><span class="iname">NIFTY</span> Spot</div><div class="val" id="c_spot">-</div><div class="sub">Index closing value</div></div>
-  <div class="card fut"><div class="lbl"><span class="iname">NIFTY</span> Future</div><div class="val" id="c_fut">-</div><div class="sub" id="c_futsub">-</div></div>
-  <div class="card syn"><div class="lbl">Synthetic Future (ATM)</div><div class="val" id="c_syn">-</div><div class="sub" id="c_synsub">-</div></div>
+  <div class="card"><div class="lbl"><span class="iname">NIFTY</span> Spot</div><div class="val" id="c_spot">-</div><div class="chg" id="c_spotchg"></div></div>
+  <div class="card vix"><div class="lbl">INDIA VIX</div><div class="val" id="c_vix">-</div><div class="chg" id="c_vixchg"></div></div>
+  <div class="card fut"><div class="lbl"><span class="iname">NIFTY</span> Future</div><div class="val" id="c_fut">-</div><div class="chg" id="c_futchg"></div><div class="sub" id="c_futsub">-</div></div>
+  <div class="card syn"><div class="lbl">Synthetic Future (ATM)</div><div class="val" id="c_syn">-</div><div class="chg" id="c_synchg"></div><div class="sub" id="c_synsub">-</div></div>
   <div class="card bep"><div class="lbl">Break-Even Points (ATM <span id="c_bepk">-</span>)</div>
     <table class="beptbl">
-      <tr><td>High based</td><td id="c_beph">-</td></tr>
-      <tr><td>Middle based</td><td id="c_bepm">-</td></tr>
-      <tr><td>Low based</td><td id="c_bepl">-</td></tr>
+      <tr><td>High based</td><td id="c_beph">-</td><td class="bchg" id="c_bephc"></td></tr>
+      <tr><td>Middle based</td><td id="c_bepm">-</td><td class="bchg" id="c_bepmc"></td></tr>
+      <tr><td>Low based</td><td id="c_bepl">-</td><td class="bchg" id="c_beplc"></td></tr>
     </table>
+    <div class="chg" id="c_bepprev"></div>
     <div class="sub">High / Low = [(ATM + Call) + (ATM − Put)] ÷ 2 using Highs / Lows. &nbsp;Middle = (High BEP + Low BEP) ÷ 2</div></div>
 </div>
 <div class="note">Intrinsic = (higher of Call / Put premium) − (lower one), shown on the higher side; the other side is 0. &nbsp;
 Extrinsic = Premium − Intrinsic. &nbsp; Premium = Close (NSE official closing price for frozen EOD data) or Prev Close, as picked above. &nbsp;
 ATM = strike with the smallest gap between Call and Put premium (strike cell in blue). &nbsp;
-BEP High / Mid / Low cells in YELLOW = value is below the synthetic future. &nbsp;
+BEP High / Mid / Low cells in YELLOW = value is equal to or below the synthetic low (ATM). &nbsp;
 Control strike = |Call High − Put High| ≤ ₹{{ctrl}} AND |Call Low − Put Low| ≤ ₹{{ctrl}} (strike cell in purple). &nbsp;
 Synthetic future: Call side = Strike + Call intrinsic &nbsp;|&nbsp; Put side = Strike − Put intrinsic. &nbsp;
 Synthetic future HIGH: if Call High &gt; Put Low → Call side = Strike + (Call High − Put Low), else Put side = Strike − (Put Low − Call High). &nbsp;
@@ -272,8 +279,12 @@ async function loadChain(){
   let SYNV = null;                                   // synthetic future at the ATM (shown at the top)
   if (atmRow){ const f = yourFormula(atmRow); SYNV = syn(atm, f.cv, f.pv); document.getElementById("synatm").textContent = fmt(SYNV); }
   else document.getElementById("synatm").textContent = "-";
-  // BEP cell is YELLOW when its value is BELOW the synthetic future
-  const crossCls = v => (SYNV!=null && v!=null && v < SYNV) ? " cross" : "";
+  // Synthetic LOW at the ATM strike = ATM − (Put High − Call Low)   (same as the Syn Fut Low column)
+  let SYNL = null;
+  if (atmRow && atmRow.ce.low!=null && atmRow.pe.high!=null) SYNL = atm - (Number(atmRow.pe.high) - Number(atmRow.ce.low));
+  document.getElementById("synlow").textContent = fmt(SYNL);
+  // BEP cell is YELLOW when its value is EQUAL TO or BELOW the synthetic low
+  const crossCls = v => (SYNL!=null && v!=null && v <= SYNL + 1e-9) ? " cross" : "";
 
   // ---- 3 SMALL CARDS ----
   fillCards(d, atm, atmRow);
@@ -472,10 +483,22 @@ async function snapAllMissing(){
 function fillCards(d, atm, row){
   const set=(id,v)=>document.getElementById(id).innerHTML=v;
   document.querySelectorAll(".iname").forEach(e=>e.textContent=document.getElementById("index").value);
+  // change & % change: vs YESTERDAY's close and vs TODAY's open
+  const one = (cur, base, label) => {
+    if (cur==null || base==null || base==="" || isNaN(cur) || isNaN(base) || Number(base)===0) return `${label}: <span class="na">-</span>`;
+    const ch = Number(cur) - Number(base), pc = ch / Number(base) * 100, c = ch > 0 ? "up" : ch < 0 ? "dn" : "";
+    return `${label}: <b class="${c}">${ch>0?"+":""}${fmt(ch)} (${pc>0?"+":""}${pc.toFixed(2)}%)</b>`;
+  };
+  const both = (cur, prev, open) => one(cur, prev, "vs prev close") + "<br>" + one(cur, open, "vs today open");
+  const pv = d.prev || {};
   set("c_spot", fmt(d.spot));
+  set("c_spotchg", both(d.spot, d.spot_prev_close ?? pv.spot, d.spot_open));
+  set("c_vix", d.vix!=null ? fmt(d.vix) : "-");
+  set("c_vixchg", both(d.vix, d.vix_prev_close ?? pv.vix, d.vix_open));
   set("c_fut", d.future ? fmt(d.future) : "-");
+  set("c_futchg", d.future ? both(d.future, d.future_prev_close ?? pv.future, d.future_open) : "");
   set("c_futsub", d.future ? `Expiry ${d.future_expiry||"-"} &nbsp;|&nbsp; Premium over spot: ${fmt(d.future-d.spot)}` : "Futures price not available");
-  if(!row){ set("c_syn","-"); set("c_synsub","-"); return; }
+  if(!row){ ["c_syn","c_synsub","c_synchg","c_bephc","c_bepmc","c_beplc","c_bepprev"].forEach(i=>set(i, i==="c_syn"?"-":"")); return; }
 
   // ---- BREAK-EVEN POINTS at the ATM strike (your method) ----
   // High   BEP = [(ATM + Call High)  + (ATM − Put High)]  ÷ 2
@@ -488,8 +511,17 @@ function fillCards(d, atm, row){
   set("c_beph", fmt(bH));
   set("c_bepm", fmt(bM));
   set("c_bepl", fmt(bL));
+  // BEP change vs the previous frozen day's BEPs (at that day's ATM)
+  const bc = (cur, base) => { if (cur==null || base==null) return `<span class="na">-</span>`;
+    const ch = cur - base, pc = ch / base * 100; return `<span class="${ch>0?"up":ch<0?"dn":""}">${ch>0?"+":""}${fmt(ch)} (${pc>0?"+":""}${pc.toFixed(2)}%)</span>`; };
+  set("c_bephc", bc(bH, pv.bep_high)); set("c_bepmc", bc(bM, pv.bep_mid)); set("c_beplc", bc(bL, pv.bep_low));
+  set("c_bepprev", pv.trade_date ? `Change vs previous day (${pv.trade_date}). BEPs come from highs/lows, so there is no "vs open".`
+                                 : `Change vs previous day: needs the previous day's frozen data.`);
   const syn = atm + Number(row.ce.close) - Number(row.pe.close);
   set("c_syn", fmt(syn));
+  // synthetic future at today's open = ATM + call open − put open
+  const synOpen = (row.ce.open!=null && row.pe.open!=null) ? atm + Number(row.ce.open) - Number(row.pe.open) : null;
+  set("c_synchg", both(syn, pv.synthetic, synOpen));
   if(!d.future){ set("c_synsub", `Options expiry ${d.expiry||""}`); return; }
   const gap = syn - d.future, TOL = {{tol}};
   const sameExp = !d.future_expiry || !d.expiry || d.future_expiry===d.expiry;
