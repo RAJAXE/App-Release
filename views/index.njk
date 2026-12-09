@@ -16,7 +16,6 @@
   th.side{background:#1f3c88;color:#fff;text-align:center;font-size:14px}
   td.strike,th.strike{text-align:center;font-weight:bold;background:#f0f0f0}
   td.itm{background:#fffbe6}          /* in-the-money options shaded, like NSE */
-  tr.atm td{border-top:3px solid #1f3c88;border-bottom:3px solid #1f3c88;background:#dce6fb !important;font-weight:bold}
   tr.atm td.strike{background:#1f3c88 !important;color:#fff}
   /* Intrinsic / extrinsic columns get their own colour so they stand out */
   th.calc{background:#dff3e4}
@@ -51,7 +50,6 @@
   .ok{color:#0b6b2b;font-weight:bold} .bad{color:#b00020;font-weight:bold}
   .frozen{margin:0 20px 8px;padding:8px 12px;background:#1f3c88;color:#fff;font-weight:bold;border-radius:4px;font-size:13px}
   /* CONTROL STRIKE = purple */
-  tr.ctrl td{background:#efe3fb !important}
   tr.ctrl td.strike{background:#7b2cbf !important;color:#fff}
   tr.ctrl.atm td.strike{background:linear-gradient(90deg,#1f3c88 50%,#7b2cbf 50%) !important}
   .tag{font-size:10px;display:block;font-weight:normal}
@@ -77,6 +75,7 @@
   .note2{font-size:12px;color:#555;font-weight:normal}
   th.bepc,td.bepc{text-align:center;background:#f5effc;color:#5b21b6;font-weight:bold}
   td.bepc.mid{background:#ece0fa}
+  td.bepc.cross{background:#fde047 !important;color:#713f12 !important;outline:1px solid #eab308}
   th.synl,td.synl{text-align:center;background:#fdecec;color:#9f1239;font-weight:bold}
   th.synh,td.synh{text-align:center;background:#eef2ff;color:#3730a3;font-weight:bold}
   th.syn,td.syn{text-align:center;background:#e8f7ee;color:#0b6b2b;font-weight:bold}
@@ -128,8 +127,9 @@
 </div>
 <div class="note">Intrinsic = (higher of Call / Put premium) − (lower one), shown on the higher side; the other side is 0. &nbsp;
 Extrinsic = Premium − Intrinsic. &nbsp; Premium = Close (NSE official closing price for frozen EOD data) or Prev Close, as picked above. &nbsp;
-ATM = strike with the smallest gap between Call and Put premium (highlighted in blue). &nbsp;
-Control strike = |Call High − Put High| ≤ ₹{{ctrl}} AND |Call Low − Put Low| ≤ ₹{{ctrl}} (highlighted in purple). &nbsp;
+ATM = strike with the smallest gap between Call and Put premium (strike cell in blue). &nbsp;
+BEP High / Mid / Low cells in YELLOW = value has crossed above the synthetic future. &nbsp;
+Control strike = |Call High − Put High| ≤ ₹{{ctrl}} AND |Call Low − Put Low| ≤ ₹{{ctrl}} (strike cell in purple). &nbsp;
 Synthetic future: Call side = Strike + Call intrinsic &nbsp;|&nbsp; Put side = Strike − Put intrinsic. &nbsp;
 Synthetic future HIGH: if Call High &gt; Put Low → Call side = Strike + (Call High − Put Low), else Put side = Strike − (Put Low − Call High). &nbsp;
 Synthetic future LOW: if Put High &gt; Call Low → Put side = Strike − (Put High − Call Low), else Call side = Strike + (Call Low − Put High). &nbsp;
@@ -269,8 +269,11 @@ async function loadChain(){
   const atmRow = d.rows.find(r=>r.strike===atm);
   drawTriangle(d, atm, atmRow, prem, "t_", false);   // normal triangle
   drawTriangle(d, atm, atmRow, prem, "w_", true);    // wide range triangle
-  if (atmRow){ const f = yourFormula(atmRow); document.getElementById("synatm").textContent = fmt(syn(atm, f.cv, f.pv)); }
+  let SYNV = null;                                   // synthetic future at the ATM (shown at the top)
+  if (atmRow){ const f = yourFormula(atmRow); SYNV = syn(atm, f.cv, f.pv); document.getElementById("synatm").textContent = fmt(SYNV); }
   else document.getElementById("synatm").textContent = "-";
+  // BEP cell is YELLOW when its value has crossed ABOVE the synthetic future
+  const crossCls = v => (SYNV!=null && v!=null && v >= SYNV) ? " cross" : "";
 
   // ---- 3 SMALL CARDS ----
   fillCards(d, atm, atmRow);
@@ -353,7 +356,7 @@ async function loadChain(){
       <td class="mn">${badge(callMoney)}</td>
       <td class="pbep">${fmt(pb.hl)}</td><td class="pbep">${fmt(pb.h)}</td><td class="pbep">${fmt(pb.l)}</td>
       <td class="strike">${row.strike}${tag}</td>
-      <td class="bepc">${fmt(rb.h)}</td><td class="bepc mid">${fmt(rb.m)}</td><td class="bepc">${fmt(rb.l)}</td>
+      <td class="bepc${crossCls(rb.h)}">${fmt(rb.h)}</td><td class="bepc mid${crossCls(rb.m)}">${fmt(rb.m)}</td><td class="bepc${crossCls(rb.l)}">${fmt(rb.l)}</td>
       <td class="mn">${badge(putMoney)}</td>
       <td class="synl">${sl.put!==null ? fmt(sl.put) : ""}</td>
       <td class="synh">${sh.put!==null ? fmt(sh.put) : ""}</td>
