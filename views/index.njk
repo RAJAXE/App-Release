@@ -128,7 +128,7 @@
 <div class="note">Intrinsic = (higher of Call / Put premium) − (lower one), shown on the higher side; the other side is 0. &nbsp;
 Extrinsic = Premium − Intrinsic. &nbsp; Premium = Close (NSE official closing price for frozen EOD data) or Prev Close, as picked above. &nbsp;
 ATM = strike with the smallest gap between Call and Put premium (strike cell in blue). &nbsp;
-BEP High / Mid / Low cells in YELLOW = value has crossed above the synthetic future. &nbsp;
+BEP High / Mid / Low cells in YELLOW = value is below the synthetic future. &nbsp;
 Control strike = |Call High − Put High| ≤ ₹{{ctrl}} AND |Call Low − Put Low| ≤ ₹{{ctrl}} (strike cell in purple). &nbsp;
 Synthetic future: Call side = Strike + Call intrinsic &nbsp;|&nbsp; Put side = Strike − Put intrinsic. &nbsp;
 Synthetic future HIGH: if Call High &gt; Put Low → Call side = Strike + (Call High − Put Low), else Put side = Strike − (Put Low − Call High). &nbsp;
@@ -272,8 +272,8 @@ async function loadChain(){
   let SYNV = null;                                   // synthetic future at the ATM (shown at the top)
   if (atmRow){ const f = yourFormula(atmRow); SYNV = syn(atm, f.cv, f.pv); document.getElementById("synatm").textContent = fmt(SYNV); }
   else document.getElementById("synatm").textContent = "-";
-  // BEP cell is YELLOW when its value has crossed ABOVE the synthetic future
-  const crossCls = v => (SYNV!=null && v!=null && v >= SYNV) ? " cross" : "";
+  // BEP cell is YELLOW when its value is BELOW the synthetic future
+  const crossCls = v => (SYNV!=null && v!=null && v < SYNV) ? " cross" : "";
 
   // ---- 3 SMALL CARDS ----
   fillCards(d, atm, atmRow);
