@@ -37,7 +37,7 @@
 <nav class="tabs">
  <a href="/">End of Day</a><a href="/live">Live Market</a><a href="/strategy" class="on">Strategy Payoff</a><a href="/ledger">Paper Trade Ledger</a><a href="/snaps">Snap of Option Charts</a><a href="/snaps/expired">Expired Contract Snaps</a>
 <a href="/logout" style="margin-left:auto">Log out</a></nav>
-{% if demo %}<div class="demo">Broker not connected: End-of-Day prices come from the saved files; Live prices are demo numbers.</div>{% endif %}
+{% if demo %}<div class="demo">Broker not connected: End-of-Day prices come from the saved files; Live prices come from the NSE website backup (if allowed in Broker settings).</div>{% endif %}
 <div class="wrap">
  <div class="panel left">
   <div><b>Spot:</b> <span id="spot">-</span> &nbsp; <b>ATM (close-difference):</b> <span id="atm">-</span>

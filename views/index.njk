@@ -115,7 +115,7 @@
   <a href="/ledger">Paper Trade Ledger</a>
   <a href="/snaps">Snap of Option Charts</a><a href="/snaps/expired">Expired Contract Snaps</a>
 <a href="/logout" style="margin-left:auto">Log out</a></nav>
-{% if demo %}<div class="demo">Broker not connected yet (open "Broker settings"): showing saved EOD files from the "eod_data" folder if any, otherwise made-up demo numbers. Pick your broker and enter your API details in "Broker settings" to fetch real data yourself.</div>{% endif %}
+{% if demo %}<div class="demo">Broker not connected yet (open "Broker settings"). End of Day data {% if eod_source=='nse' %}comes from NSE's official bhavcopy file{% else %}needs a broker - showing saved files only{% endif %}; Live data {% if live_source!='broker' %}uses the NSE website as backup{% else %}needs a broker{% endif %}.</div>{% endif %}
 <div class="info"><span>Underlying: <b id="spot">-</b></span><span>ATM strike: <b id="atm" style="color:#1f3c88">-</b></span><span>Synthetic future (ATM): <b id="synatm" style="color:#0b6b2b">-</b></span><span>Synthetic low (ATM): <b id="synlow" style="color:#b45309">-</b></span><span>Control strike(s): <b id="ctrl" style="color:#7b2cbf">-</b></span><span>Updated: <b id="time">-</b></span></div>
 <div id="frozen" class="frozen" style="display:none"></div>
 <div class="cards">
@@ -229,7 +229,7 @@ async function loadChain(){
   const fz = document.getElementById("frozen"), auto = document.getElementById("auto");
   if (d.frozen){
     fz.style.display = "block";
-    fz.textContent = `FROZEN END-OF-DAY DATA (locked)  |  Trading day: ${d.trade_date}  |  Expiry: ${d.expiry}  |  Closes: ${d.close_type==="official" ? "NSE OFFICIAL closing price" : "last traded price"}  |  Saved: ${d.saved_at}` + (d.note_pending ? `  |  ${d.note_pending}` : "");
+    fz.textContent = `FROZEN END-OF-DAY DATA (locked)  |  Trading day: ${d.trade_date}  |  Expiry: ${d.expiry}  |  Closes: ${d.close_type==="official" ? "NSE OFFICIAL closing price" : "last traded price"}  |  Source: ${d.source || "broker"}  |  Saved: ${d.saved_at}` + (d.note_pending ? `  |  ${d.note_pending}` : "");
     auto.checked = false; auto.disabled = true;          // frozen data never auto-refreshes
     document.getElementById("time").textContent = d.saved_at;
   } else {

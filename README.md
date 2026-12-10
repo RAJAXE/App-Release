@@ -4,6 +4,17 @@ Six tabs: **End of Day** (frozen NSE official closes), **Live Market**, **Strate
 **Paper Trade Ledger**, **Snap of Option Charts**, **Expired Contract Snaps**, plus **Broker settings**
 (Dhan, Zerodha, Upstox) and a **password login**.
 
+* **Where the data comes from** (Broker settings → *Where the data comes from*):
+  * **End of Day = NSE's official F&O bhavcopy file** (`BhavCopy_NSE_FO_0_0_0_YYYYMMDD_F_0000.csv.zip`)
+    plus NSE's index closing file (`ind_close_all_DDMMYYYY.csv`) for Spot and INDIA VIX. **No broker needed.**
+    The future card uses the nearest monthly NIFTY future from the same file. If NSE has no file for a day
+    (holiday / not published yet), nothing is frozen and the server retries every 10 minutes. If the
+    download is *blocked*, it uses your broker's official daily candles instead (when a broker is connected).
+    Downloaded NSE files are kept in `data/nse_cache/`.
+  * **Live = broker API first, NSE website as backup.** You can also choose *Broker only* or *NSE only*.
+    The green bar on the Live tab says which source is in use.
+  * NSE's website sometimes **blocks web-hosting servers**. Press **Test connection** on the settings page:
+    it checks the broker, the NSE live backup and the NSE bhavcopy separately.
 * **All expiries**: the expiry list shows every expiry the broker offers (plus older frozen ones, marked
   *expired*). After 9 PM IST the server freezes the EOD data of **every available expiry** by itself
   (setting `FREEZE_INDICES`, default NIFTY; `MAX_FREEZE_EXPIRIES` 0 = all). It takes a few minutes because
@@ -66,6 +77,7 @@ Optional environment variables (hPanel → your Node.js app → Environment vari
 
 ## 4. Your data (back it up!)
 Everything you create is stored in the `data` folder on the server:
+* `data/nse_cache/` - downloaded NSE official files (safe to delete)
 * `data/eod_data/` - frozen end-of-day files (Friday 4-Dec-2026 Nifty data is included)
 * `data/snaps/` - the daily PNG snaps
 * `data/paper_trades.json` - **your paper-trade ledger**
@@ -78,7 +90,7 @@ to a folder outside the app.
 
 ## 5. Monthly job
 In `server.js`, near the top: update `FUTURES_SECURITY_ID` / `FUTURES_EXPIRY` after each monthly
-expiry (Dhan only), and check `LOT_SIZES` when NSE changes lot sizes. Re-deploy afterwards.
+expiry (Dhan live data only - the NSE End of Day file finds the future by itself), and check `LOT_SIZES` when NSE changes lot sizes. Re-deploy afterwards.
 
 ## 6. Try it on your own computer first (optional)
 Install Node.js 18+ from nodejs.org, then in this folder run `npm install` and `npm start`,

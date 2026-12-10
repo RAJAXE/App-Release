@@ -68,6 +68,7 @@ const LOT_SIZES = { NIFTY: 65, BANKNIFTY: 30, FINNIFTY: 60, MIDCPNIFTY: 120 };
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
+const zlib = require("zlib");
 const express = require("express");
 const nunjucks = require("nunjucks");
 
@@ -148,6 +149,17 @@ function isDemo() {
   return true;                                                // Kotak / Sahi: not built yet
 }
 const saveSettings = () => writeJSON(SETTINGS_FILE, SETTINGS);
+
+// WHERE THE DATA COMES FROM (changed on the Broker settings page)
+//  End of Day: "nse"    = NSE official bhavcopy (default; broker official candles only if the NSE download is blocked)
+//              "broker" = broker official candles only
+//  Live:       "auto"   = broker first, NSE website as backup (default)
+//              "broker" = broker only,   "nse" = NSE website only
+const EOD_SOURCE = () => (SETTINGS.eod_source === "broker" ? "broker" : "nse");
+const LIVE_SOURCE = () => (["broker", "nse"].includes(SETTINGS.live_source) ? SETTINGS.live_source : "auto");
+const brokerName = () => BROKERS[BROKER()][0];
+/** Can the End of Day data be fetched & frozen at all? (NSE needs no broker) */
+const eodCanFetch = () => EOD_SOURCE() === "nse" || !isDemo();
 
 
 // =====================================================================
@@ -437,6 +449,212 @@ async function upstoxChain(index, expiry, officialDate) {
 
 
 // =====================================================================
+// NSE OFFICIAL DATA (no broker needed)
+//  * End of Day: NSE's official F&O bhavcopy (daily ZIP file) + index closing file.
+//  * Live backup: NSE website (used when the broker is not connected or fails).
+// =====================================================================
+// Index names exactly as NSE writes them (closing file / live index list)
+const NSE_INDEX_NAME = { NIFTY: "Nifty 50", BANKNIFTY: "Nifty Bank", FINNIFTY: "Nifty Financial Services", MIDCPNIFTY: "Nifty Midcap Select" };
+const NSE_CACHE = path.join(DATA_DIR, "nse_cache");          // downloaded NSE files (small, re-usable after a restart)
+fs.mkdirSync(NSE_CACHE, { recursive: true });
+const NSE_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+const ymdCompact = (d) => d.replace(/-/g, "");                                   // 2026-12-09 -> 20261209
+const dmyCompact = (d) => d.slice(8, 10) + d.slice(5, 7) + d.slice(0, 4);        // 2026-12-09 -> 09122026
+const MON = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+const nseDate = (d) => `${d.slice(8, 10)}-${MON[Number(d.slice(5, 7)) - 1]}-${d.slice(0, 4)}`;   // 2026-12-09 -> 09-Dec-2026
+const fromNseDate = (s) => {                                                     // "09-Dec-2026" / "09-DEC-2026" -> 2026-12-09
+  const m = /^(\d{1,2})-([A-Za-z]{3})-(\d{4})$/.exec(String(s || "").trim());
+  if (!m) return null;
+  const mi = MON.findIndex((x) => x.toLowerCase() === m[2].toLowerCase());
+  return mi < 0 ? null : `${m[3]}-${String(mi + 1).padStart(2, "0")}-${m[1].padStart(2, "0")}`;
+};
+const num = (v) => { const n = parseFloat(String(v ?? "").replace(/,/g, "")); return Number.isFinite(n) ? n : null; };
+const pos = (v) => { const n = num(v); return n ? n : null; };                   // 0 / blank -> no value
+
+/** File not on NSE (holiday, or not published yet). */
+class NseMissing extends Error {}
+
+// NSE's website wants a browser-like visit first (cookies) before its data addresses answer.
+let nseJar = { v: "", t: 0 };
+async function nseCookies(force = false) {
+  if (!force && nseJar.v && Date.now() - nseJar.t < 4 * 60 * 1000) return nseJar.v;
+  const r = await fetch("https://www.nseindia.com/option-chain", {
+    headers: { "User-Agent": NSE_UA, Accept: "text/html,application/xhtml+xml", "Accept-Language": "en-US,en;q=0.9" },
+    signal: AbortSignal.timeout(15000) });
+  const list = typeof r.headers.getSetCookie === "function" ? r.headers.getSetCookie() : [r.headers.get("set-cookie") || ""];
+  nseJar = { v: list.map((c) => c.split(";")[0]).filter(Boolean).join("; "), t: Date.now() };
+  return nseJar.v;
+}
+
+/** Download from NSE. json=true for website data, otherwise raw bytes (files). */
+async function nseGet(url, json = false) {
+  const headers = { "User-Agent": NSE_UA, Accept: json ? "application/json, text/plain, */*" : "*/*",
+                    "Accept-Language": "en-US,en;q=0.9", Referer: "https://www.nseindia.com/" };
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (json || attempt > 0) headers.Cookie = await nseCookies(attempt > 1 || (json && attempt > 0));
+    let r;
+    try { r = await fetch(url, { headers, signal: AbortSignal.timeout(30000) }); }
+    catch (e) { if (attempt === 2) throw new Error(`NSE not reachable (${e.message})`); await sleep(1500); continue; }
+    if (r.status === 404) throw new NseMissing(`NSE has no file at ${url.split("/").pop()} yet (holiday or not published)`);
+    if (r.status === 200) {
+      if (!json) return Buffer.from(await r.arrayBuffer());
+      const text = await r.text();
+      try { const j = JSON.parse(text); if (j && Object.keys(j).length) return j; } catch {}
+      // empty answer = cookies refused -> try again with fresh cookies
+    } else if (attempt === 2) throw new Error(`NSE said ${r.status} (it may be blocking this server)`);
+    await sleep(1500);
+  }
+  throw new Error("NSE gave an empty answer (it may be blocking this server)");
+}
+
+/** Take the first file out of a ZIP (NSE zips hold one CSV). */
+function unzipFirst(buf) {
+  if (buf.readUInt32LE(0) !== 0x04034b50) return buf;                      // not zipped
+  let e = buf.length - 22;
+  while (e >= 0 && buf.readUInt32LE(e) !== 0x06054b50) e--;                 // "end of zip" record
+  if (e < 0) throw new Error("Broken ZIP from NSE");
+  const cd = buf.readUInt32LE(e + 16);                                      // first file's directory entry
+  const method = buf.readUInt16LE(cd + 10), csize = buf.readUInt32LE(cd + 20), lho = buf.readUInt32LE(cd + 42);
+  const start = lho + 30 + buf.readUInt16LE(lho + 26) + buf.readUInt16LE(lho + 28);
+  const data = buf.subarray(start, start + csize);
+  return method === 0 ? data : zlib.inflateRawSync(data);
+}
+
+/** The day's OFFICIAL F&O bhavcopy, reduced to our indices:
+ *  { trade_date, opts: {NIFTY: {"2026-12-15": {"25800": {ce:{...}, pe:{...}}}}}, futs: {NIFTY: [{expiry, open, high, low, close, prev_close}]}, und: {NIFTY: 25812.4} } */
+const bhavMem = new Map();
+async function nseBhavcopy(day) {
+  if (bhavMem.has(day)) return bhavMem.get(day);
+  const cacheFile = path.join(NSE_CACHE, `fo_${day}.json`);
+  let out = readJSON(cacheFile, null);
+  if (!out) {
+    const url = `https://nsearchives.nseindia.com/content/fo/BhavCopy_NSE_FO_0_0_0_${ymdCompact(day)}_F_0000.csv.zip`;
+    const rows = parseCSV(unzipFirst(await nseGet(url)).toString("utf8"));
+    if (!rows.length || !("ClsPric" in rows[0])) throw new Error("NSE bhavcopy format not recognised");
+    out = { trade_date: day, opts: {}, futs: {}, und: {} };
+    for (const r of rows) {
+      const sym = (r.TckrSymb || "").trim();
+      if (!INDICES[sym]) continue;                                          // only our indices
+      if (r.TradDt && r.TradDt.trim() !== day) continue;                    // wrong day = not trusted
+      const expiry = (r.FininstrmActlXpryDt || r.XpryDt || "").trim();
+      const px = { open: pos(r.OpnPric), high: pos(r.HghPric), low: pos(r.LwPric), close: num(r.ClsPric),
+                   ltp: pos(r.LastPric), prev_close: num(r.PrvsClsgPric), settle: num(r.SttlmPric), oi: num(r.OpnIntrst) };
+      if (r.FinInstrmTp === "IDO") {
+        const k = String(num(r.StrkPric)), side = r.OptnTp === "CE" ? "ce" : "pe";
+        (((out.opts[sym] ||= {})[expiry] ||= {})[k] ||= {})[side] = px;
+        if (num(r.UndrlygPric)) out.und[sym] = num(r.UndrlygPric);
+      } else if (r.FinInstrmTp === "IDF") (out.futs[sym] ||= []).push({ expiry, ...px });
+    }
+    if (!Object.keys(out.opts).length) throw new Error("NSE bhavcopy has no index options for " + day);
+    writeJSON(cacheFile, out);
+  }
+  bhavMem.set(day, out);
+  if (bhavMem.size > 5) bhavMem.delete(bhavMem.keys().next().value);
+  return out;
+}
+
+/** The day's official index closes (Nifty 50, India VIX ...): { "nifty 50": {open, high, low, close, prev_close}, ... } */
+async function nseIndexCloses(day) {
+  const cacheFile = path.join(NSE_CACHE, `ind_${day}.json`);
+  const hit = readJSON(cacheFile, null);
+  if (hit) return hit;
+  const rows = parseCSV((await nseGet(`https://nsearchives.nseindia.com/content/indices/ind_close_all_${dmyCompact(day)}.csv`)).toString("utf8"));
+  const out = {};
+  for (const r of rows) {
+    const name = (r["Index Name"] || "").trim().toLowerCase();
+    const close = num(r["Closing Index Value"]), chg = num(r["Points Change"]);
+    if (!name || close == null) continue;
+    out[name] = { open: num(r["Open Index Value"]), high: num(r["High Index Value"]), low: num(r["Low Index Value"]),
+                  close, prev_close: chg != null ? Math.round((close - chg) * 100) / 100 : null };
+  }
+  if (!Object.keys(out).length) throw new Error("NSE index closing file is empty");
+  writeJSON(cacheFile, out);
+  return out;
+}
+
+/** Expiries in the day's bhavcopy (for freezing ALL expiries). */
+async function nseEodExpiries(index, day) {
+  const b = await nseBhavcopy(day);
+  return Object.keys(b.opts[index] || {}).filter((e) => e >= day).sort();
+}
+
+/** END OF DAY option chain from NSE's official files (same shape as the broker chains). */
+async function nseEodChain(index, expiry, day) {
+  const b = await nseBhavcopy(day);
+  const chain = (b.opts[index] || {})[expiry];
+  if (!chain) throw new NseMissing(`NSE bhavcopy of ${day} has no ${index} expiry ${expiry}`);
+  let ix = {};
+  try { ix = await nseIndexCloses(day); } catch (e) { console.log("NSE index closing file:", e.message); }
+  const sp = ix[NSE_INDEX_NAME[index].toLowerCase()] || {}, vx = ix["india vix"] || {};
+  const spot = sp.close ?? b.und[index];
+  const strikes = pickNear(Object.keys(chain).map(Number), spot);
+  const empty = { prev_close: null, open: null, high: null, low: null, close: null };
+  const rows = strikes.map((k) => ({ strike: k, ce: chain[String(k)].ce || { ...empty }, pe: chain[String(k)].pe || { ...empty } }));
+  const out = { spot, rows, close_type: "official", source: "NSE official bhavcopy",
+    spot_open: sp.open, spot_high: sp.high, spot_low: sp.low, spot_prev_close: sp.prev_close,
+    vix: vx.close, vix_open: vx.open, vix_high: vx.high, vix_low: vx.low, vix_prev_close: vx.prev_close };
+  const fut = (b.futs[index] || []).filter((f) => f.expiry >= day).sort((a, c) => a.expiry.localeCompare(c.expiry))[0];
+  if (fut) Object.assign(out, { future: fut.close, future_open: fut.open, future_high: fut.high, future_low: fut.low,
+                                future_prev_close: fut.prev_close, future_ltp: fut.ltp, future_expiry: fut.expiry });
+  return out;
+}
+
+// ---- NSE website: LIVE backup ----
+/** Every live contract of an index (options + futures) from NSE's derivatives quote page. */
+const nseLiveMem = new Map();
+async function nseLiveContracts(index) {
+  const hit = nseLiveMem.get(index);
+  if (hit && Date.now() - hit.t < 15000) return hit.v;             // one NSE call per 15 s per index is plenty
+  const v = await nseLiveContractsFetch(index);
+  nseLiveMem.set(index, { t: Date.now(), v });
+  return v;
+}
+async function nseLiveContractsFetch(index) {
+  const j = await nseGet(`https://www.nseindia.com/api/quote-derivative?symbol=${encodeURIComponent(index)}`, true);
+  const list = (j.stocks || []).map((s) => s.metadata || {});
+  if (!list.length) throw new Error("NSE live quote was empty");
+  return { list, underlying: num(j.underlyingValue) };
+}
+/** Live index values (NIFTY 50, INDIA VIX ...) from NSE. */
+async function nseLiveIndices() {
+  const j = await nseGet("https://www.nseindia.com/api/allIndices", true), out = {};
+  for (const r of j.data || []) out[String(r.index || r.indexSymbol || "").trim().toLowerCase()] =
+    { value: num(r.last), open: num(r.open), high: num(r.high), low: num(r.low), prev_close: num(r.previousClose) };
+  return out;
+}
+async function nseLiveExpiries(index) {
+  const { list } = await nseLiveContracts(index);
+  return [...new Set(list.filter((m) => /option/i.test(m.instrumentType || "")).map((m) => fromNseDate(m.expiryDate)).filter(Boolean))].sort();
+}
+async function nseLiveChain(index, expiry) {
+  const { list, underlying } = await nseLiveContracts(index);
+  const px = (m) => ({ prev_close: num(m.prevClose), open: pos(m.openPrice), high: pos(m.highPrice), low: pos(m.lowPrice),
+                       close: pos(m.lastPrice) });                   // 0 = not traded -> blank
+  const chain = {};
+  for (const m of list) {
+    if (!/option/i.test(m.instrumentType || "") || fromNseDate(m.expiryDate) !== expiry) continue;
+    const k = num(m.strikePrice), side = /^c/i.test(m.optionType || "") ? "ce" : "pe";
+    (chain[k] ||= {})[side] = px(m);
+  }
+  if (!Object.keys(chain).length) throw new Error(`NSE has no live ${index} contracts for ${expiry}`);
+  let ix = {};
+  try { ix = await nseLiveIndices(); } catch (e) { console.log("NSE live index values:", e.message); }
+  const sp = ix[NSE_INDEX_NAME[index].toLowerCase()] || {}, vx = ix["india vix"] || {};
+  const spot = sp.value ?? underlying;
+  const empty = { prev_close: null, open: null, high: null, low: null, close: null };
+  const rows = pickNear(Object.keys(chain).map(Number), spot).map((k) => ({ strike: k, ce: chain[k].ce || { ...empty }, pe: chain[k].pe || { ...empty } }));
+  const out = { spot, rows, close_type: "ltp", source: "NSE website (backup)",
+    spot_open: sp.open, spot_high: sp.high, spot_low: sp.low, spot_prev_close: sp.prev_close,
+    vix: vx.value, vix_open: vx.open, vix_high: vx.high, vix_low: vx.low, vix_prev_close: vx.prev_close };
+  const fut = list.filter((m) => /future/i.test(m.instrumentType || "")).map((m) => ({ m, e: fromNseDate(m.expiryDate) }))
+    .filter((x) => x.e).sort((a, b) => a.e.localeCompare(b.e))[0];
+  if (fut) Object.assign(out, { future: num(fut.m.lastPrice), future_open: pos(fut.m.openPrice), future_high: pos(fut.m.highPrice),
+                                future_low: pos(fut.m.lowPrice), future_prev_close: num(fut.m.prevClose), future_expiry: fut.e });
+  return out;
+}
+
+
+// =====================================================================
 // WHICH DATA TO SHOW: frozen EOD / live / saved / demo
 // =====================================================================
 const snapshotPath = (i, e, d) => path.join(SNAPSHOT_FOLDER, `${i}_${e}_${d}.json`);
@@ -467,15 +685,35 @@ function prevLevels(index, expiry, beforeDate) {
 }
 const withPrev = (d, index, expiry) => (d && d.rows && d.rows.length && d.trade_date ? { ...d, prev: prevLevels(index, expiry, d.trade_date) } : d);
 
-async function getExpiries(index, withSaved = false) {
-  const saved = savedExpiries(index);
-  if (isDemo()) {
-    if (saved.length) return saved;                       // real saved EOD data
-    const t = istNow().date, first = addDays(t, (1 - weekdayOf(t) + 7) % 7);
-    return [0, 1, 2, 3].map((i) => addDays(first, 7 * i));  // fake: next 4 Tuesdays
+/** Expiries from the most recent NSE bhavcopy that is out (looks back up to a week). */
+async function nseRecentExpiries(index) {
+  let day = lastTradingDay(istNow());
+  for (let i = 0; i < 6; i++) {
+    try { return await nseEodExpiries(index, day); }
+    catch (e) { if (!(e instanceof NseMissing)) throw e; }
+    do day = addDays(day, -1); while (weekdayOf(day) >= 5);
   }
-  const live = await brokerExpiries(index);
-  return withSaved ? [...new Set([...live, ...saved])].sort() : live;
+  return [];
+}
+
+async function getExpiries(index, withSaved = false) {
+  const saved = savedExpiries(index), ls = LIVE_SOURCE();
+  let list = [];
+  if (!isDemo() && ls !== "nse") {                                   // 1) broker
+    try { list = await brokerExpiries(index); }
+    catch (e) { if (ls === "broker" && !saved.length) throw e; console.log("Broker expiries failed:", e.message); }
+  }
+  if (!list.length && ls !== "broker") {                             // 2) NSE website (live)
+    try { list = await nseLiveExpiries(index); } catch (e) { console.log("NSE live expiries failed:", e.message); }
+  }
+  if (!list.length && EOD_SOURCE() === "nse") {                      // 3) NSE official bhavcopy
+    try { list = await nseRecentExpiries(index); } catch (e) { console.log("NSE bhavcopy expiries failed:", e.message); }
+  }
+  if (!list.length && !saved.length) {                              // nothing at all: next 4 Tuesdays (pages show a message)
+    const t = istNow().date, first = addDays(t, (1 - weekdayOf(t) + 7) % 7);
+    return [0, 1, 2, 3].map((i) => addDays(first, 7 * i));
+  }
+  return withSaved || !list.length ? [...new Set([...list, ...saved])].sort() : list;
 }
 
 function liveChain(index, expiry, officialDate = null) {
@@ -500,6 +738,25 @@ function demoChain(index) {                  // made-up numbers when nothing is 
   return { spot, rows };
 }
 
+/** Fetch one expiry's OFFICIAL end-of-day data for `day` (to be frozen). */
+async function eodFetch(index, expiry, day) {
+  if (EOD_SOURCE() === "nse") {
+    try { return await nseEodChain(index, expiry, day); }
+    catch (e) {
+      // Not published / holiday -> never freeze anything for that day.
+      // Download blocked or broken -> use the broker's official daily candles instead (if a broker is connected).
+      if (e instanceof NseMissing || isDemo()) throw e;
+      console.log(`NSE bhavcopy failed (${e.message}) - using ${brokerName()} official closes`);
+      const d = await liveChain(index, expiry, day);
+      d.source = `${brokerName()} official candles (NSE download failed)`;
+      return d;
+    }
+  }
+  const d = await liveChain(index, expiry, day);
+  d.source = `${brokerName()} official candles`;
+  return d;
+}
+
 const inFlight = new Map();                  // stops two visitors starting the same EOD fetch at once
 async function getChain(index, expiry, live = false) {
   const now = istNow();
@@ -521,11 +778,27 @@ async function getChain(index, expiry, live = false) {
                 if (d.future_prev_close == null) d.future_prev_close = pv.future; }
       return d;
     };
-    if (isDemo()) return addPrev(addRef({ ...demoChain(index), note: "LIVE tab: broker not connected - these are MADE-UP demo numbers. Connect a broker in Broker settings." }));
-    const d = addPrev(addRef(await liveChain(index, expiry)));
+    // 1) broker API   2) NSE website as backup   (Broker settings page -> "Live data source")
+    const ls = LIVE_SOURCE(), problems = [];
+    let d = null;
+    if (ls !== "nse") {
+      if (isDemo()) problems.push(`${brokerName()} not connected`);
+      else {
+        try { d = await liveChain(index, expiry); d.source = d.source || brokerName() + " API"; }
+        catch (e) { problems.push(`${brokerName()}: ${String(e.message).slice(0, 120)}`); console.log("Broker live failed:", e.message); }
+      }
+    }
+    if (!d && ls !== "broker") {
+      try { d = await nseLiveChain(index, expiry); }
+      catch (e) { problems.push(`NSE website: ${String(e.message).slice(0, 120)}`); console.log("NSE live failed:", e.message); }
+    }
+    if (!d) return addPrev(addRef({ spot: null, rows: [], empty: true, live: true, expiry,
+      note: "No live data right now - " + problems.join("  |  ") + ". Connect a broker in Broker settings, or allow the NSE backup there." }));
+    d = addPrev(addRef(d));
     d.live = true;
-    d.note = marketIsOpen(now) ? "LIVE MARKET DATA (refreshes automatically)"
-      : "Market is closed - showing the last traded prices (not official closes). Use the End of Day tab for frozen official data.";
+    const backup = problems.length ? `  |  Backup in use (${problems.join("; ")})` : "";
+    d.note = (marketIsOpen(now) ? `LIVE MARKET DATA from ${d.source} (refreshes automatically)`
+      : `Market is closed - last traded prices from ${d.source} (not official closes). Use the End of Day tab for frozen official data.`) + backup;
     return d;
   }
   // ---------------- END OF DAY: FROZEN DATA ONLY ----------------
@@ -536,11 +809,11 @@ async function getChain(index, expiry, live = false) {
   if (fs.existsSync(p)) return withPrev(readJSON(p, {}), index, expiry);   // a) already frozen
   const notYet = () => ({ spot: null, rows: [], empty: true, expiry,
     note: `No frozen End of Day data for expiry ${expiry} yet. End of Day data is frozen after ${FREEZE_TIME} IST on each trading day (live prices are only in the Live Market tab).` });
-  if (isDemo()) return withPrev(latestSnapshot(index, expiry), index, expiry) || notYet();   // b) nothing connected: saved data only
+  if (!eodCanFetch()) return withPrev(latestSnapshot(index, expiry), index, expiry) || notYet();   // b) no source: saved data only
   if (!eodWindowClosed(now)) {                                        // c) after 9 PM / weekend -> fetch once & FREEZE
     if (!inFlight.has(p)) inFlight.set(p, (async () => {
       try {
-        const data = await liveChain(index, expiry, tradeDate);
+        const data = await eodFetch(index, expiry, tradeDate);
         Object.assign(data, { frozen: true, trade_date: tradeDate, index, expiry, saved_at: now.stamp });
         // write-once: never overwrite, then make the file read-only so it cannot be edited
         fs.writeFileSync(p, JSON.stringify(data, null, 1), { flag: "wx" });
@@ -551,7 +824,16 @@ async function getChain(index, expiry, live = false) {
         throw e;
       } finally { inFlight.delete(p); }
     })());
-    return withPrev(await inFlight.get(p), index, expiry);
+    try { return withPrev(await inFlight.get(p), index, expiry); }
+    catch (e) {
+      // NSE has not published this day's file (holiday / late), or the download failed:
+      // keep showing the last frozen day with a message (never live data here)
+      const msg = e instanceof NseMissing
+        ? `NSE official file for ${tradeDate} is not available yet (holiday, or not published) - retrying every 10 minutes.`
+        : `Could not fetch ${tradeDate} End of Day data: ${String(e.message).slice(0, 160)} - retrying every 10 minutes.`;
+      const snap = withPrev(latestSnapshot(index, expiry), index, expiry);
+      return snap ? { ...snap, note_pending: msg } : { ...notYet(), note: msg };
+    }
   }
   const snap = withPrev(latestSnapshot(index, expiry), index, expiry);                         // d) 9:15 AM - 9 PM -> last frozen day
   if (snap) return { ...snap, note_pending: `Today's EOD data is frozen after ${FREEZE_TIME} IST.` };
@@ -565,20 +847,28 @@ async function getChain(index, expiry, live = false) {
 const freezeStatus = {};                     // index -> {running, trade_date, done, total, failed, finished_at}
 async function freezeAllExpiries(index) {
   const now = istNow();
-  if (isDemo() || eodWindowClosed(now) || (freezeStatus[index] || {}).running) return;
-  const tradeDate = lastTradingDay(now);
+  if (!eodCanFetch() || eodWindowClosed(now) || (freezeStatus[index] || {}).running) return;
+  const tradeDate = lastTradingDay(now), fromNse = EOD_SOURCE() === "nse";
   let list;
-  try { list = (await brokerExpiries(index)).filter((e) => e >= tradeDate).sort(); }
-  catch (e) { console.log("Freeze-all: could not get expiries:", e.message); return; }
+  try { list = (fromNse ? await nseEodExpiries(index, tradeDate) : await brokerExpiries(index)).filter((e) => e >= tradeDate).sort(); }
+  catch (e) {
+    if (fromNse && !isDemo() && !(e instanceof NseMissing)) {     // NSE blocked -> broker's list
+      try { list = (await brokerExpiries(index)).filter((x) => x >= tradeDate).sort(); } catch {}
+    }
+    if (!list) {
+      freezeStatus[index] = { running: false, trade_date: tradeDate, done: 0, total: 0, failed: [], waiting: e.message };
+      console.log("Freeze-all: could not get expiries:", e.message); return;
+    }
+  }
   if (MAX_FREEZE_EXPIRIES > 0) list = list.slice(0, MAX_FREEZE_EXPIRIES);
   const todo = list.filter((e) => !fs.existsSync(snapshotPath(index, e, tradeDate)));
   if (!todo.length) return;
   const st = (freezeStatus[index] = { running: true, trade_date: tradeDate, done: list.length - todo.length, total: list.length, failed: [] });
   console.log(`Freeze-all ${index} ${tradeDate}: ${todo.length} expiries to freeze`);
   for (const e of todo) {
-    try { await getChain(index, e); st.done++; }
+    try { const d = await getChain(index, e); if (d && d.frozen) st.done++; else st.failed.push(e); }
     catch (err) { st.failed.push(e); console.log(`Freeze-all ${index} ${e} failed:`, err.message); }
-    await sleep(3500);                                       // Dhan: 1 option-chain call per 3 s
+    await sleep(fromNse ? 100 : 3500);                       // NSE: one file for all; Dhan: 1 option-chain call per 3 s
   }
   Object.assign(st, { running: false, finished_at: istNow().stamp });
   console.log(`Freeze-all ${index} ${tradeDate}: done ${st.done}/${st.total}` + (st.failed.length ? `, failed ${st.failed.join(", ")}` : ""));
@@ -616,10 +906,8 @@ const ledgerSave = (t) => writeJSON(LEDGER_FILE, t);
 const f2 = (v) => (v == null ? "-" : Number(v).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
 
 async function chainForTrading(index, expiry) {
-  if (!isDemo()) {
-    try { return [await getChain(index, expiry, true), "live"]; }
-    catch (e) { console.log("Live prices failed, using EOD:", e.message); }
-  }
+  try { const d = await getChain(index, expiry, true); if (d.rows && d.rows.length) return [d, "live"]; }
+  catch (e) { console.log("Live prices failed, using EOD:", e.message); }
   return [await getChain(index, expiry), "eod"];
 }
 
@@ -792,7 +1080,7 @@ env.addFilter("tojson", (v) => new nunjucks.runtime.SafeString(JSON.stringify(v)
 const view = (res, name, ctx) => res.render(name, ctx);
 
 const baseUrl = (req) => process.env.BASE_URL || `${req.protocol}://${req.get("host")}`;
-const commonCtx = () => ({ broker_name: BROKERS[BROKER()][0], demo: isDemo() });
+const commonCtx = () => ({ broker_name: BROKERS[BROKER()][0], demo: isDemo(), eod_source: EOD_SOURCE(), live_source: LIVE_SOURCE() });
 
 // ---- login pages (open to everyone) ----
 app.get("/login", (req, res) => view(res, "login.njk", { setup: !passwordIsSet(), msg: req.query.msg || "" }));
@@ -846,24 +1134,34 @@ app.get("/settings", (req, res) => {
   for (const b of Object.keys(BROKERS)) { saved[b] = {}; for (const [k, , secret] of BROKER_FIELDS[b]) { const v = (SETTINGS[b] || {})[k] || ""; saved[b][k] = secret ? mask(v) : v; } }
   view(res, "settings.njk", { brokers: BROKERS, fields: BROKER_FIELDS, saved, current: BROKER(),
     status: { zerodha: (SETTINGS.zerodha || {}).token_date || "", upstox: (SETTINGS.upstox || {}).token_date || "" },
-    msg: req.query.msg || "", today: istNow().date, base_url: baseUrl(req) });
+    msg: req.query.msg || "", today: istNow().date, base_url: baseUrl(req), eod_source: EOD_SOURCE(), live_source: LIVE_SOURCE() });
 });
 app.post("/api/settings", (req, res) => {
   const b = req.body.broker;
   if (!BROKERS[b]) return res.status(400).json({ error: "unknown broker" });
   SETTINGS.broker = b; const cur = (SETTINGS[b] ||= {});
+  if (["nse", "broker"].includes(req.body.eod_source)) SETTINGS.eod_source = req.body.eod_source;
+  if (["auto", "broker", "nse"].includes(req.body.live_source)) SETTINGS.live_source = req.body.live_source;
   for (const [k, , secret] of BROKER_FIELDS[b]) {
     const v = String((req.body.fields || {})[k] || "").trim();
     if (secret && v.startsWith("•")) continue;                   // unchanged masked value
     cur[k] = v;
   }
   saveSettings();
-  res.json({ ok: true, demo: isDemo() });
+  res.json({ ok: true, demo: isDemo(), eod_source: EOD_SOURCE(), live_source: LIVE_SOURCE() });
 });
 app.get("/api/test", async (req, res) => {
-  if (isDemo()) return res.json({ ok: false, msg: "Not connected yet (missing details, or today's login not done)." });
-  try { const ex = await getExpiries(DEFAULT_INDEX); res.json({ ok: true, msg: `Connected to ${BROKERS[BROKER()][0]}. Found ${ex.length} expiries, nearest ${ex[0] || "-"}.` }); }
-  catch (e) { res.json({ ok: false, msg: String(e.message).slice(0, 300) }); }
+  const lines = [];
+  if (isDemo()) lines.push(`Broker (${brokerName()}): not connected yet (missing details, or today's login not done).`);
+  else {
+    try { const ex = await brokerExpiries(DEFAULT_INDEX); lines.push(`Broker (${brokerName()}): connected. ${ex.length} expiries, nearest ${ex[0] || "-"}.`); }
+    catch (e) { lines.push(`Broker (${brokerName()}): FAILED - ${String(e.message).slice(0, 200)}`); }
+  }
+  try { const ex = await nseLiveExpiries(DEFAULT_INDEX); lines.push(`NSE website (live backup): working. ${ex.length} expiries.`); }
+  catch (e) { lines.push(`NSE website (live backup): FAILED - ${String(e.message).slice(0, 200)}`); }
+  try { const ex = await nseRecentExpiries(DEFAULT_INDEX); lines.push(`NSE official bhavcopy (End of Day): ${ex.length ? "working. " + ex.length + " expiries." : "no recent file found."}`); }
+  catch (e) { lines.push(`NSE official bhavcopy (End of Day): FAILED - ${String(e.message).slice(0, 200)}`); }
+  res.json({ ok: true, msg: lines.join("\n") });
 });
 
 // ---- Zerodha daily login ----

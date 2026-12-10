@@ -19,6 +19,22 @@
 <div class="wrap">
  {% if msg %}<div class="msg">{{msg}}</div>{% endif %}
  <div class="box">
+  <b>Where the data comes from</b>
+  <label>End of Day data (frozen after 9 PM)</label>
+  <select id="eod_source">
+   <option value="nse" {% if eod_source=='nse' %}selected{% endif %}>NSE official bhavcopy file (recommended - no broker needed)</option>
+   <option value="broker" {% if eod_source=='broker' %}selected{% endif %}>Broker official daily candles</option>
+  </select>
+  <label>Live Market data</label>
+  <select id="live_source">
+   <option value="auto" {% if live_source=='auto' %}selected{% endif %}>Broker API first, NSE website as backup (recommended)</option>
+   <option value="broker" {% if live_source=='broker' %}selected{% endif %}>Broker API only</option>
+   <option value="nse" {% if live_source=='nse' %}selected{% endif %}>NSE website only</option>
+  </select>
+  <div class="note">NSE's website sometimes blocks web-hosting servers. If the NSE test below fails on your server,
+  the End of Day freeze uses your broker's official candles instead, and Live uses the broker only.</div>
+ </div>
+ <div class="box">
   <label>Broker to use for data</label>
   <select id="broker">
    {% for code, b in brokers %}{% set name = b[0] %}{% set ready = b[1] %}
@@ -49,7 +65,7 @@
 
   <button onclick="save()">Save</button>
   <button class="btn blue" onclick="test()">Test connection</button>
-  <div id="out" class="note"></div>
+  <div id="out" class="note" style="white-space:pre-line"></div>
  </div>
  <div class="note">Your details are saved on your own server, in the <b>data</b> folder (broker_settings.json), and this
  website is protected by your login password. Never share the data folder: anyone with it can read your account data.</div>
@@ -63,10 +79,12 @@ async function save(){
   const fields = {};
   document.querySelectorAll("#fs_"+sel.value+" input").forEach(i=>fields[i.dataset.k]=i.value);
   const r = await fetch("/api/settings",{method:"POST",headers:{"Content-Type":"application/json"},
-                         body:JSON.stringify({broker:sel.value, fields})});
+                         body:JSON.stringify({broker:sel.value, fields,
+                           eod_source:document.getElementById("eod_source").value,
+                           live_source:document.getElementById("live_source").value})});
   const d = await r.json();
   document.getElementById("out").textContent = d.error ? d.error :
-     ("Saved. " + (d.demo ? "Not connected yet - finish the details / daily login." : "Ready to fetch live data."));
+     ("Saved. " + (d.demo ? "Broker not connected yet - finish the details / daily login." + (d.live_source!=="broker" ? " Live tab will use the NSE website meanwhile." : "") : "Broker ready for live data."));
 }
 async function test(){
   document.getElementById("out").textContent = "Testing...";

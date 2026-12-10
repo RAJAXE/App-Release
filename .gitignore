@@ -3,3 +3,4 @@ data/auth.json
 data/broker_settings.json
 data/paper_trades.json
 data/snaps/
+data/nse_cache/
