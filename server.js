@@ -480,29 +480,40 @@ async function nseCookies(force = false) {
   if (!force && nseJar.v && Date.now() - nseJar.t < 4 * 60 * 1000) return nseJar.v;
   const r = await fetch("https://www.nseindia.com/option-chain", {
     headers: { "User-Agent": NSE_UA, Accept: "text/html,application/xhtml+xml", "Accept-Language": "en-US,en;q=0.9" },
-    signal: AbortSignal.timeout(15000) });
+    signal: AbortSignal.timeout(8000) });
   const list = typeof r.headers.getSetCookie === "function" ? r.headers.getSetCookie() : [r.headers.get("set-cookie") || ""];
   nseJar = { v: list.map((c) => c.split(";")[0]).filter(Boolean).join("; "), t: Date.now() };
   return nseJar.v;
 }
 
+// If NSE refuses this server, stop asking it for a while (pages must never hang waiting for NSE)
+const nseDown = { until: 0, why: "" };
+const NSE_PAUSE_MIN = 10;
 /** Download from NSE. json=true for website data, otherwise raw bytes (files). */
 async function nseGet(url, json = false) {
+  if (Date.now() < nseDown.until) throw new Error(`NSE skipped for now (${nseDown.why})`);
+  try { return await nseGetOnce(url, json); }
+  catch (e) {
+    if (!(e instanceof NseMissing)) Object.assign(nseDown, { until: Date.now() + NSE_PAUSE_MIN * 60000, why: String(e.message).slice(0, 80) });
+    throw e;
+  }
+}
+async function nseGetOnce(url, json) {
   const headers = { "User-Agent": NSE_UA, Accept: json ? "application/json, text/plain, */*" : "*/*",
                     "Accept-Language": "en-US,en;q=0.9", Referer: "https://www.nseindia.com/" };
-  for (let attempt = 0; attempt < 3; attempt++) {
-    if (json || attempt > 0) headers.Cookie = await nseCookies(attempt > 1 || (json && attempt > 0));
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (json || attempt > 0) headers.Cookie = await nseCookies(attempt > 0);
     let r;
-    try { r = await fetch(url, { headers, signal: AbortSignal.timeout(30000) }); }
-    catch (e) { if (attempt === 2) throw new Error(`NSE not reachable (${e.message})`); await sleep(1500); continue; }
+    try { r = await fetch(url, { headers, signal: AbortSignal.timeout(json ? 10000 : 25000) }); }
+    catch (e) { throw new Error(`NSE not reachable (${e.message})`); }
     if (r.status === 404) throw new NseMissing(`NSE has no file at ${url.split("/").pop()} yet (holiday or not published)`);
     if (r.status === 200) {
       if (!json) return Buffer.from(await r.arrayBuffer());
       const text = await r.text();
       try { const j = JSON.parse(text); if (j && Object.keys(j).length) return j; } catch {}
       // empty answer = cookies refused -> try again with fresh cookies
-    } else if (attempt === 2) throw new Error(`NSE said ${r.status} (it may be blocking this server)`);
-    await sleep(1500);
+    } else if (attempt === 1 || ![401, 403].includes(r.status)) throw new Error(`NSE said ${r.status} (it may be blocking this server)`);
+    await sleep(800);
   }
   throw new Error("NSE gave an empty answer (it may be blocking this server)");
 }
@@ -696,24 +707,37 @@ async function nseRecentExpiries(index) {
   return [];
 }
 
+/** Wait at most `ms` for a slow source (it keeps loading in the background and is used next time). */
+const within = (p, ms) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error("still loading")), ms))]);
+const expCache = new Map();                    // "index|eod/live" -> {t, list}
 async function getExpiries(index, withSaved = false) {
+  const key = index + "|" + (withSaved ? "eod" : "live"), hit = expCache.get(key);
+  if (hit && Date.now() - hit.t < 5 * 60000) return [...new Set([...hit.list, ...(withSaved ? savedExpiries(index) : [])])].sort();
+  const list = await getExpiriesFresh(index, withSaved);
+  if (list.real) expCache.set(key, { t: Date.now(), list: list.slice() });
+  return list;
+}
+async function getExpiriesFresh(index, withSaved) {
   const saved = savedExpiries(index), ls = LIVE_SOURCE();
   let list = [];
   if (!isDemo() && ls !== "nse") {                                   // 1) broker
     try { list = await brokerExpiries(index); }
     catch (e) { if (ls === "broker" && !saved.length) throw e; console.log("Broker expiries failed:", e.message); }
   }
-  if (!list.length && ls !== "broker") {                             // 2) NSE website (live)
-    try { list = await nseLiveExpiries(index); } catch (e) { console.log("NSE live expiries failed:", e.message); }
+  if (!list.length && withSaved && EOD_SOURCE() === "nse") {         // 2) End of Day: NSE official bhavcopy
+    try { list = await within(nseRecentExpiries(index), 4000); } catch (e) { console.log("NSE bhavcopy expiries failed:", e.message); }
   }
-  if (!list.length && EOD_SOURCE() === "nse") {                      // 3) NSE official bhavcopy
-    try { list = await nseRecentExpiries(index); } catch (e) { console.log("NSE bhavcopy expiries failed:", e.message); }
+  if (!list.length && ls !== "broker" && !(withSaved && saved.length)) {   // 3) NSE website (live)
+    try { list = await within(nseLiveExpiries(index), 4000); } catch (e) { console.log("NSE live expiries failed:", e.message); }
   }
   if (!list.length && !saved.length) {                              // nothing at all: next 4 Tuesdays (pages show a message)
     const t = istNow().date, first = addDays(t, (1 - weekdayOf(t) + 7) % 7);
     return [0, 1, 2, 3].map((i) => addDays(first, 7 * i));
   }
-  return withSaved || !list.length ? [...new Set([...list, ...saved])].sort() : list;
+  const real = list.length > 0;
+  const out = withSaved || !list.length ? [...new Set([...list, ...saved])].sort() : list;
+  out.real = real;
+  return out;
 }
 
 function liveChain(index, expiry, officialDate = null) {
