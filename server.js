@@ -81,6 +81,16 @@ const AUTH_FILE = path.join(DATA_DIR, "auth.json");
 const SNAP_DIR = path.join(DATA_DIR, "snaps");             // daily PNG pictures of the EOD page
 fs.mkdirSync(SNAPSHOT_FOLDER, { recursive: true });
 fs.mkdirSync(SNAP_DIR, { recursive: true });
+// When DATA_DIR is a folder OUTSIDE the app (so updates never wipe your data), copy the frozen
+// End of Day files that ship with the app into it once (existing files are never overwritten).
+try {
+  const bundled = path.join(__dirname, "data", "eod_data");
+  if (path.resolve(bundled) !== path.resolve(SNAPSHOT_FOLDER) && fs.existsSync(bundled))
+    for (const f of fs.readdirSync(bundled)) {
+      const to = path.join(SNAPSHOT_FOLDER, f);
+      if (!fs.existsSync(to)) fs.copyFileSync(path.join(bundled, f), to);
+    }
+} catch (e) { console.log("Could not copy bundled EOD files:", e.message); }
 
 const DHAN_BASE = "https://api.dhan.co/v2";
 const KITE_BASE = "https://api.kite.trade";

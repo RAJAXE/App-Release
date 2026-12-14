@@ -87,7 +87,7 @@ Optional environment variables (hPanel → your Node.js app → Environment vari
 |---|---|
 | `APP_PASSWORD` | Use this as the login password instead of the one created on first visit |
 | `BASE_URL` | Your full address, e.g. `https://options.yourdomain.com` (only if broker logins send you to a wrong address) |
-| `DATA_DIR` | Folder for your saved data (default: `data` inside the app) |
+| `DATA_DIR` | Folder for your saved data (default: `data` inside the app). On Hostinger it is set to `/home/u167707298/oc_data`, outside the app, so Git updates never wipe your password, broker keys, frozen EOD files or snaps |
 
 ## 3. Connect your broker (Broker settings, top-right)
 * **Dhan** - web.dhan.co → Profile → *DhanHQ Trading APIs* → Access Token. Paste Client ID + token.
