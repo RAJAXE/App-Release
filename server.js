@@ -692,25 +692,25 @@ function groupCandles(c, iv) {
 }
 const tsIST = (d) => Math.floor(Date.parse(d.length <= 10 ? d + "T00:00:00+05:30" : d.replace(" ", "T") + "+05:30") / 1000);
 
-async function dhanCandles(sym, iv, from, to) {
-  const secId = String(DHAN_IDS[sym]);
+async function dhanCandles(sym, iv, from, to, inst = null) {
+  const secId = String(inst ? inst.id : DHAN_IDS[sym]), seg = inst ? "NSE_FNO" : "IDX_I", ins = inst ? "OPTIDX" : "INDEX";
   let r;
-  if (iv === 1440) r = await dhanPost("/charts/historical", { securityId: secId, exchangeSegment: "IDX_I", instrument: "INDEX", expiryCode: 0, oi: false, fromDate: from, toDate: addDays(to, 1) });
+  if (iv === 1440) r = await dhanPost("/charts/historical", { securityId: secId, exchangeSegment: seg, instrument: ins, expiryCode: 0, oi: false, fromDate: from, toDate: addDays(to, 1) });
   else {
     const base = [60, 25, 15, 5, 1].find((b) => iv % b === 0 && b <= iv) || 1;
-    r = await dhanPost("/charts/intraday", { securityId: secId, exchangeSegment: "IDX_I", instrument: "INDEX", interval: String(base), oi: false,
+    r = await dhanPost("/charts/intraday", { securityId: secId, exchangeSegment: seg, instrument: ins, interval: String(base), oi: false,
       fromDate: `${from} 09:15:00`, toDate: `${to} 15:30:00` });
   }
   return (r.timestamp || []).map((t, i) => ({ time: iv === 1440 ? tsIST(new Date((t + 19800) * 1000).toISOString().slice(0, 10)) : t,
     open: r.open[i], high: r.high[i], low: r.low[i], close: r.close[i], volume: (r.volume || [])[i] || 0 }));
 }
-async function kiteCandles(sym, iv, from, to) {
+async function kiteCandles(sym, iv, from, to, inst = null) {
   const name = { 1: "minute", 3: "3minute", 5: "5minute", 15: "15minute", 30: "30minute", 60: "60minute", 1440: "day" }[iv];
-  const c = (await kiteGet(`/instruments/historical/${KITE_TOKENS[sym]}/${name}`, [["from", `${from} 09:00:00`], ["to", `${to} 23:59:59`]])).candles || [];
+  const c = (await kiteGet(`/instruments/historical/${inst ? inst.id : KITE_TOKENS[sym]}/${name}`, [["from", `${from} 09:00:00`], ["to", `${to} 23:59:59`]])).candles || [];
   return c.map((k) => ({ time: Math.floor(Date.parse(k[0]) / 1000), open: k[1], high: k[2], low: k[3], close: k[4], volume: k[5] || 0 }));
 }
-async function upstoxCandles(sym, iv, from, to) {
-  const key = encodeURIComponent(UPSTOX_KEYS[sym]);
+async function upstoxCandles(sym, iv, from, to, inst = null) {
+  const key = encodeURIComponent(inst ? inst.id : UPSTOX_KEYS[sym]);
   const conv = (c) => (c || []).map((k) => ({ time: Math.floor(Date.parse(k[0]) / 1000), open: k[1], high: k[2], low: k[3], close: k[4], volume: k[5] || 0 })).reverse();
   if (iv === 1440) return conv((await upstoxGet(`/historical-candle/${key}/day/${to}/${from}`)).candles);
   const unit = iv % 30 === 0 ? "30minute" : "1minute";
@@ -720,8 +720,9 @@ async function upstoxCandles(sym, iv, from, to) {
   return [...past, ...today];
 }
 /** NSE backup: today's intraday price points -> candles. */
-async function nseCandles(sym) {
-  const j = await nseGet(`https://www.nseindia.com/api/chart-databyindex?index=${encodeURIComponent(NSE_CHART_NAME[sym])}&indices=true`, true);
+async function nseCandles(sym, nseId = null) {
+  const j = await nseGet(nseId ? `https://www.nseindia.com/api/chart-databyindex?index=${encodeURIComponent(nseId)}`
+                               : `https://www.nseindia.com/api/chart-databyindex?index=${encodeURIComponent(NSE_CHART_NAME[sym])}&indices=true`, true);
   const pts = j.grapthData || j.graphData || [];
   if (!pts.length) throw new Error("NSE chart data was empty");
   // NSE stamps these as IST clock time written as UTC -> shift back to real time
@@ -755,6 +756,124 @@ async function getCandles(sym, iv) {
   return v;
 }
 
+
+// =====================================================================
+// OPTION CHARTS TAB: triangle CALL + PUT candles
+//  Each day: COMMON ATM (K) from the PREVIOUS day's official closes, then
+//  Triangle  -> common = (Call + Put) / 2 rounded UP to the strike gap
+//  Wide range-> common = (Call + Put) rounded to the NEAREST strike gap,  ATM -> common = 0
+//  CALL candles = strike K - common,  PUT candles = strike K + common
+// =====================================================================
+const contractMem = new Map();
+/** Broker id of one option contract (Dhan security id / Zerodha token / Upstox key). */
+async function optionContract(index, expiry, strike, type) {
+  const b = BROKER(), key = `${b}|${index}|${expiry}`;
+  let m = contractMem.get(key);
+  if (!m || Date.now() - m.t > 6 * 3600000) {
+    const map = {};
+    if (b === "zerodha") {
+      (await kiteInstruments()).filter((r) => r.name === index && r.expiry === expiry && ["CE", "PE"].includes(r.instrument_type))
+        .forEach((r) => (map[`${parseFloat(r.strike)}${r.instrument_type}`] = r.instrument_token));
+    } else if (b === "upstox") {
+      (await upstoxGet("/option/contract", { instrument_key: UPSTOX_INDEX[index], expiry_date: expiry }))
+        .forEach((r) => (map[`${parseFloat(r.strike_price)}${r.instrument_type}`] = r.instrument_key));
+    } else {
+      const oc = ((await dhanPost("/optionchain", { UnderlyingScrip: INDICES[index], UnderlyingSeg: "IDX_I", Expiry: expiry })).data || {}).oc || {};
+      for (const [k, v] of Object.entries(oc)) for (const [s2, t] of [["ce", "CE"], ["pe", "PE"]])
+        if (v[s2] && v[s2].security_id) map[`${parseFloat(k)}${t}`] = v[s2].security_id;
+    }
+    m = { t: Date.now(), map }; contractMem.set(key, m);
+  }
+  const id = m.map[`${strike}${type}`];
+  if (!id) throw new Error(`${type} ${strike} not found at ${brokerName()}`);
+  return { id };
+}
+/** NSE's name for an option contract, e.g. OPTIDXNIFTY15-12-2026CE26000.00 */
+const nseOptId = (index, expiry, strike, type) =>
+  `OPTIDX${index}${expiry.slice(8, 10)}-${expiry.slice(5, 7)}-${expiry.slice(0, 4)}${type}${Number(strike).toFixed(2)}`;
+
+/** Candles of one option contract between two dates (broker first, NSE website for today as backup). */
+async function optionCandles(index, expiry, strike, type, iv, from, to) {
+  const ls = LIVE_SOURCE(), problems = [];
+  if (ls !== "nse" && !isDemo()) {
+    try {
+      const inst = await optionContract(index, expiry, strike, type), b = BROKER();
+      const raw = b === "zerodha" ? await kiteCandles(null, iv, from, to, inst) : b === "upstox" ? await upstoxCandles(null, iv, from, to, inst)
+                : await dhanCandles(null, iv, from, to, inst);
+      if (raw.length) return { raw, source: brokerName() + " API" };
+    } catch (e) { problems.push(`${brokerName()}: ${String(e.message).slice(0, 100)}`); }
+  } else if (ls !== "nse") problems.push(`${brokerName()} not connected`);
+  if (ls !== "broker" && iv !== 1440 && to >= istNow().date) {
+    try { return { raw: await nseCandles(null, nseOptId(index, expiry, strike, type)), source: "NSE website (backup, today only)" }; }
+    catch (e) { problems.push(`NSE website: ${String(e.message).slice(0, 100)}`); }
+  }
+  return { raw: [], source: "", problem: problems.join("; ") };
+}
+
+/** Pick the triangle strikes of one day from the previous day's chain (same steps as the Pine script). */
+function triangleStrikes(prevDay, gap, mode, atmIn, nScan) {
+  const by = new Map(prevDay.rows.map((r) => [r.strike, r]));
+  const centre = atmIn > 0 ? atmIn : Math.round(prevDay.spot / gap) * gap, scan = atmIn > 0 ? 0 : nScan;
+  let K = null, C = null, P = null, best = Infinity;
+  for (let i = -scan; i <= scan; i++) {
+    const r = by.get(centre + i * gap);
+    if (!r || r.ce.close == null || r.pe.close == null) continue;
+    const g = Math.abs(r.ce.close - r.pe.close);
+    if (g < best) { best = g; K = r.strike; C = r.ce.close; P = r.pe.close; }
+  }
+  if (K == null) return null;
+  const common = mode === "Triangle" ? Math.ceil(((C + P) / 2) / gap) * gap : mode === "Wide range" ? Math.round((C + P) / gap) * gap : 0;
+  return { K, atmC: C, atmP: P, common, callK: K - common, putK: K + common };
+}
+
+const optMem = new Map();
+async function getOptionCandles(q) {
+  const index = INDICES[q.index] ? q.index : DEFAULT_INDEX, iv = CHART_INTERVALS.includes(Number(q.interval)) && Number(q.interval) !== 1440 ? Number(q.interval) : 5;
+  const mode = ["Triangle", "Wide range", "ATM"].includes(q.mode) ? q.mode : "Triangle";
+  const gap = Number(q.gap) > 0 ? Number(q.gap) : TICK_STEP[index] || 50;
+  const atmIn = Number(q.atm) || 0, nScan = Math.max(0, Math.min(4, Number(q.nscan ?? 2))), daysBack = Math.max(1, Math.min(30, Number(q.days) || 3));
+  const list = await getExpiries(index, true), now = istNow();
+  let expiry = q.expiry && q.expiry !== "auto" ? String(q.expiry) : list.find((e) => e > now.date || (e === now.date && now.minutes < 930)) || list.at(-1);
+  const key = JSON.stringify([index, expiry, iv, mode, gap, atmIn, nScan, daysBack]), hit = optMem.get(key);
+  if (hit && Date.now() - hit.t < 10000) return hit.v;
+
+  // trading days with official data (newest first) -> sessions to draw, each with the day before it
+  const eod = await synDays(index, expiry, daysBack + 1);
+  const sessions = [];
+  const today = now.date, todayOpen = weekdayOf(today) < 5 && now.minutes >= 555;
+  if (todayOpen && (!eod.length || eod[0].trade_date < today) && eod.length) sessions.push({ date: today, prev: eod[0] });
+  for (let i = 0; i < eod.length - 1 && sessions.length < daysBack; i++) sessions.push({ date: eod[i].trade_date, prev: eod[i + 1] });
+  const days = [];
+  for (const ss of sessions.slice(0, daysBack)) {
+    const t = triangleStrikes(ss.prev, gap, mode, atmIn, nScan);
+    if (t) days.push({ date: ss.date, from: ss.prev.trade_date, ...t });
+  }
+  if (!days.length) return { index, expiry, expiries: list, days: [], call: [], put: [], note: `No official End of Day data for ${index} ${expiry} to pick the triangle strikes from.` };
+
+  // fetch each strike once for all the days that use it, keep only those days' candles
+  const want = {};                                    // "CE|25600" -> [dates]
+  for (const d of days) { (want[`CE|${d.callK}`] ||= []).push(d.date); (want[`PE|${d.putK}`] ||= []).push(d.date); }
+  const got = {}, problems = new Set(), sources = new Set();
+  for (const [k, dates] of Object.entries(want)) {
+    const [type, strike] = k.split("|"), from = dates.reduce((a, b) => (a < b ? a : b)), to = dates.reduce((a, b) => (a > b ? a : b));
+    const r = await optionCandles(index, expiry, Number(strike), type, iv, from, to);
+    if (r.problem) problems.add(r.problem);
+    if (r.source) sources.add(r.source);
+    got[k] = groupCandles(r.raw.filter((c) => c.open != null).sort((a, b) => a.time - b.time), iv)
+      .filter((c) => dates.includes(new Date((c.time + 19800) * 1000).toISOString().slice(0, 10)));
+  }
+  const series = (type, field) => {
+    const seen = new Set(), out = [];
+    for (const d of [...days].reverse()) for (const c of got[`${type}|${d[field]}`] || []) {
+      if (new Date((c.time + 19800) * 1000).toISOString().slice(0, 10) === d.date && !seen.has(c.time)) { seen.add(c.time); out.push({ ...c, strike: d[field] }); }
+    }
+    return out.sort((a, b) => a.time - b.time);
+  };
+  const v = { index, expiry, expiries: list, gap, mode, days, call: series("CE", "callK"), put: series("PE", "putK"),
+              source: [...sources].join(" + "), note: problems.size ? [...problems].join("  |  ") : "" };
+  optMem.set(key, { t: Date.now(), v });
+  return v;
+}
 
 // =====================================================================
 // CHARTING TAB: "Nifty Synthetic Levels + Triangle" indicator data
@@ -1287,6 +1406,8 @@ app.get("/api/synlevels", wrap(async (req) => {
   return { index, expiry, expiries: list, gap: TICK_STEP[index] || 50, days,
            note: days.length ? "" : `No official End of Day data found for ${index} ${expiry} yet.` };
 }));
+app.get("/option-chart", (req, res) => view(res, "optchart.njk", { indices: Object.keys(INDICES), default: DEFAULT_INDEX, ...commonCtx() }));
+app.get("/api/optcandles", wrap((req) => getOptionCandles(req.query)));
 app.get("/api/candles", wrap((req) => getCandles(String(req.query.symbol || DEFAULT_INDEX), Number(req.query.interval || 5))));
 app.get("/vendor/lightweight-charts.js", (req, res) => res.sendFile(path.join(__dirname, "node_modules", "lightweight-charts", "dist", "lightweight-charts.standalone.production.js")));
 app.get("/api/chain", wrap((req) => getChain(indexOk(req.query.index || DEFAULT_INDEX), expiryOk(req.query.expiry), req.query.live === "1")));

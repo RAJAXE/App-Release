@@ -28,6 +28,13 @@ Six tabs: **End of Day** (frozen NSE official closes), **Live Market**, **Strate
   Wide range corners. Past days (up to 10) stay on the chart, faded. All Pine inputs (expiry - default current
   weekly -, strike gap, strikes to scan, centre strike, past days, fade, holiday skip, line colours, labels,
   table) are in the side panel. A table under the chart shows the newest day's values.
+* **Option Charts tab**: the triangle CALL and PUT legs as candles in one chart. Every day the common ATM (K)
+  is picked from the PREVIOUS day's official closes; *Triangle* common = (Call + Put) / 2 rounded UP to the strike
+  gap, *Wide range* = (Call + Put) rounded to nearest, *ATM* = 0. CALL candles = K - common (blue), PUT candles =
+  K + common (orange); filled = closed up, hollow = closed down. Renko + Fib + SuperTrend and **Silambam**
+  (60-min CPR with S1 / R1, next-session CPR, Gann HiLo, StdDev bands, Elder Impulse colours, BUY / SELL
+  signals with a popup + beep alert) run on the leg chosen in *Apply Renko + Silambam to*. Option candles come
+  from the broker (Dhan / Zerodha / Upstox); without a broker, from the NSE website (today only).
 * **All expiries**: the expiry list shows every expiry the broker offers (plus older frozen ones, marked
   *expired*). After 9 PM IST the server freezes the EOD data of **every available expiry** by itself
   (setting `FREEZE_INDICES`, default NIFTY; `MAX_FREEZE_EXPIRIES` 0 = all). It takes a few minutes because

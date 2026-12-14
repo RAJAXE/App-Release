@@ -28,7 +28,7 @@
  <label>Index <select id="fi"><option value="">All</option></select></label>
  <label>Expiry <select id="fe"><option value="">All</option></select></label>
  <a href="/settings" style="margin-left:auto;color:#fff;font-weight:bold">&#9881; Broker settings ({{broker_name}})</a></header>
-<nav class="tabs"><a href="/">End of Day</a><a href="/live">Live Market</a><a href="/chart">Charting</a><a href="/strategy">Strategy Payoff</a><a href="/ledger">Paper Trade Ledger</a><a href="/snaps" class="{{ '' if expired else 'on' }}">Snap of Option Charts</a><a href="/snaps/expired" class="{{ 'on' if expired else '' }}">Expired Contract Snaps</a><a href="/logout" style="margin-left:auto">Log out</a></nav>
+<nav class="tabs"><a href="/">End of Day</a><a href="/live">Live Market</a><a href="/chart">Charting</a><a href="/option-chart">Option Charts</a><a href="/strategy">Strategy Payoff</a><a href="/ledger">Paper Trade Ledger</a><a href="/snaps" class="{{ '' if expired else 'on' }}">Snap of Option Charts</a><a href="/snaps/expired" class="{{ 'on' if expired else '' }}">Expired Contract Snaps</a><a href="/logout" style="margin-left:auto">Log out</a></nav>
 <div class="wrap">
 {% if expired %}
  <div class="note">Snaps of contracts that have <b>already expired</b>, grouped by expiry. Download single pictures,
