@@ -666,6 +666,97 @@ async function nseLiveChain(index, expiry) {
 
 
 // =====================================================================
+// CHART TAB: candles (OHLC) for an index / INDIA VIX
+//  broker API first (Dhan / Zerodha / Upstox), NSE website as backup (today only)
+// =====================================================================
+const CHART_SYMBOLS = { NIFTY: "NIFTY 50", BANKNIFTY: "NIFTY BANK", FINNIFTY: "NIFTY FIN SERVICE", MIDCPNIFTY: "NIFTY MID SELECT", INDIAVIX: "INDIA VIX" };
+const KITE_TOKENS = { NIFTY: 256265, BANKNIFTY: 260105, FINNIFTY: 257801, MIDCPNIFTY: 288009, INDIAVIX: 264969 };
+const UPSTOX_KEYS = { ...UPSTOX_INDEX, INDIAVIX: "NSE_INDEX|India VIX" };
+const DHAN_IDS = { ...INDICES, INDIAVIX: VIX_DHAN_ID };
+const NSE_CHART_NAME = { NIFTY: "NIFTY 50", BANKNIFTY: "NIFTY BANK", FINNIFTY: "NIFTY FINANCIAL SERVICES", MIDCPNIFTY: "NIFTY MIDCAP SELECT", INDIAVIX: "INDIA VIX" };
+const CHART_INTERVALS = [1, 3, 5, 15, 30, 60, 1440];            // minutes (1440 = daily)
+const DAYS_BACK = (iv) => (iv === 1440 ? 400 : iv >= 30 ? 45 : iv >= 5 ? 12 : 5);   // enough history for ATR / SuperTrend
+
+/** Join small candles into bigger ones (buckets start at 9:15 AM IST, like the exchange). */
+function groupCandles(c, iv) {
+  if (iv === 1440) return c;
+  const out = [];
+  for (const k of c) {
+    const ist = k.time + 19800, dayStart = ist - (ist % 86400), mins = Math.floor((ist - dayStart) / 60) - 555;  // 555 = 9:15
+    const t = dayStart - 19800 + (555 + Math.floor(Math.max(mins, 0) / iv) * iv) * 60;
+    const last = out.at(-1);
+    if (last && last.time === t) { last.high = Math.max(last.high, k.high); last.low = Math.min(last.low, k.low); last.close = k.close; last.volume += k.volume || 0; }
+    else out.push({ time: t, open: k.open, high: k.high, low: k.low, close: k.close, volume: k.volume || 0 });
+  }
+  return out;
+}
+const tsIST = (d) => Math.floor(Date.parse(d.length <= 10 ? d + "T00:00:00+05:30" : d.replace(" ", "T") + "+05:30") / 1000);
+
+async function dhanCandles(sym, iv, from, to) {
+  const secId = String(DHAN_IDS[sym]);
+  let r;
+  if (iv === 1440) r = await dhanPost("/charts/historical", { securityId: secId, exchangeSegment: "IDX_I", instrument: "INDEX", expiryCode: 0, oi: false, fromDate: from, toDate: addDays(to, 1) });
+  else {
+    const base = [60, 25, 15, 5, 1].find((b) => iv % b === 0 && b <= iv) || 1;
+    r = await dhanPost("/charts/intraday", { securityId: secId, exchangeSegment: "IDX_I", instrument: "INDEX", interval: String(base), oi: false,
+      fromDate: `${from} 09:15:00`, toDate: `${to} 15:30:00` });
+  }
+  return (r.timestamp || []).map((t, i) => ({ time: iv === 1440 ? tsIST(new Date((t + 19800) * 1000).toISOString().slice(0, 10)) : t,
+    open: r.open[i], high: r.high[i], low: r.low[i], close: r.close[i], volume: (r.volume || [])[i] || 0 }));
+}
+async function kiteCandles(sym, iv, from, to) {
+  const name = { 1: "minute", 3: "3minute", 5: "5minute", 15: "15minute", 30: "30minute", 60: "60minute", 1440: "day" }[iv];
+  const c = (await kiteGet(`/instruments/historical/${KITE_TOKENS[sym]}/${name}`, [["from", `${from} 09:00:00`], ["to", `${to} 23:59:59`]])).candles || [];
+  return c.map((k) => ({ time: Math.floor(Date.parse(k[0]) / 1000), open: k[1], high: k[2], low: k[3], close: k[4], volume: k[5] || 0 }));
+}
+async function upstoxCandles(sym, iv, from, to) {
+  const key = encodeURIComponent(UPSTOX_KEYS[sym]);
+  const conv = (c) => (c || []).map((k) => ({ time: Math.floor(Date.parse(k[0]) / 1000), open: k[1], high: k[2], low: k[3], close: k[4], volume: k[5] || 0 })).reverse();
+  if (iv === 1440) return conv((await upstoxGet(`/historical-candle/${key}/day/${to}/${from}`)).candles);
+  const unit = iv % 30 === 0 ? "30minute" : "1minute";
+  const past = conv((await upstoxGet(`/historical-candle/${key}/${unit}/${addDays(to, -1)}/${from}`)).candles);
+  let today = [];
+  try { today = conv((await upstoxGet(`/historical-candle/intraday/${key}/${unit}`)).candles); } catch (e) { console.log("Upstox intraday:", e.message); }
+  return [...past, ...today];
+}
+/** NSE backup: today's intraday price points -> candles. */
+async function nseCandles(sym) {
+  const j = await nseGet(`https://www.nseindia.com/api/chart-databyindex?index=${encodeURIComponent(NSE_CHART_NAME[sym])}&indices=true`, true);
+  const pts = j.grapthData || j.graphData || [];
+  if (!pts.length) throw new Error("NSE chart data was empty");
+  // NSE stamps these as IST clock time written as UTC -> shift back to real time
+  return pts.map((p) => ({ time: Math.floor(p[0] / 1000) - 19800, open: p[1], high: p[1], low: p[1], close: p[1], volume: 0 }))
+    .sort((a, b) => a.time - b.time);
+}
+
+const candleMem = new Map();
+async function getCandles(sym, iv) {
+  if (!CHART_SYMBOLS[sym]) throw new Error("Unknown symbol");
+  if (!CHART_INTERVALS.includes(iv)) throw new Error("Bad interval");
+  const key = sym + "|" + iv, hit = candleMem.get(key);
+  if (hit && Date.now() - hit.t < 5000) return hit.v;
+  const to = istNow().date, from = addDays(to, -DAYS_BACK(iv)), problems = [], ls = LIVE_SOURCE();
+  let raw = null, source = "";
+  if (ls !== "nse" && !isDemo()) {
+    try {
+      const b = BROKER();
+      raw = b === "zerodha" ? await kiteCandles(sym, iv, from, to) : b === "upstox" ? await upstoxCandles(sym, iv, from, to) : await dhanCandles(sym, iv, from, to);
+      source = brokerName() + " API";
+    } catch (e) { problems.push(`${brokerName()}: ${String(e.message).slice(0, 120)}`); raw = null; }
+  } else if (ls !== "nse") problems.push(`${brokerName()} not connected`);
+  if ((!raw || !raw.length) && ls !== "broker" && iv !== 1440) {
+    try { raw = await nseCandles(sym); source = "NSE website (backup, today only)"; }
+    catch (e) { problems.push(`NSE website: ${String(e.message).slice(0, 120)}`); }
+  }
+  if (!raw || !raw.length) return { candles: [], source: "", note: "No candle data - " + problems.join("  |  ") };
+  const seen = new Set(), clean = raw.filter((k) => k.time && k.open != null && !seen.has(k.time) && seen.add(k.time)).sort((a, b) => a.time - b.time);
+  const v = { candles: groupCandles(clean, iv), source, note: problems.length ? "Backup in use (" + problems.join("; ") + ")" : "" };
+  candleMem.set(key, { t: Date.now(), v });
+  return v;
+}
+
+
+// =====================================================================
 // WHICH DATA TO SHOW: frozen EOD / live / saved / demo
 // =====================================================================
 const snapshotPath = (i, e, d) => path.join(SNAPSHOT_FOLDER, `${i}_${e}_${d}.json`);
@@ -1149,6 +1240,9 @@ app.get("/api/eod/summary", wrap(async (req) => {
   if (FREEZE_INDICES.includes(index)) freezeAllExpiries(index).catch(() => {});   // nudge the job (no wait)
   return eodSummary(index);
 }));
+app.get("/chart", (req, res) => view(res, "chart.njk", { symbols: CHART_SYMBOLS, intervals: CHART_INTERVALS, default: DEFAULT_INDEX, ...commonCtx() }));
+app.get("/api/candles", wrap((req) => getCandles(String(req.query.symbol || DEFAULT_INDEX), Number(req.query.interval || 5))));
+app.get("/vendor/lightweight-charts.js", (req, res) => res.sendFile(path.join(__dirname, "node_modules", "lightweight-charts", "dist", "lightweight-charts.standalone.production.js")));
 app.get("/api/chain", wrap((req) => getChain(indexOk(req.query.index || DEFAULT_INDEX), expiryOk(req.query.expiry), req.query.live === "1")));
 
 // ---- broker settings ----

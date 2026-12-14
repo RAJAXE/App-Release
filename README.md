@@ -15,6 +15,12 @@ Six tabs: **End of Day** (frozen NSE official closes), **Live Market**, **Strate
     The green bar on the Live tab says which source is in use.
   * NSE's website sometimes **blocks web-hosting servers**. Press **Test connection** on the settings page:
     it checks the broker, the NSE live backup and the NSE bhavcopy separately.
+* **Charting tab**: live candlestick chart (OHLC) for NIFTY 50, NIFTY BANK, FIN SERVICE, MIDCAP SELECT and
+  INDIA VIX, timeframes 1 / 3 / 5 / 15 / 30 / 60 min and Daily, updating every 15 s (change it in the box).
+  The **Renko Levels Fib ST** indicator is on by default: Renko bricks, Fib 44 / 50 / 66 % levels of the next
+  brick (with shaded zone and price labels) and SuperTrend (10, 3) with Buy / Sell signals. Every input of the
+  Pine script is in the side panel; your choices are remembered in your browser (*Reset to defaults* undoes them).
+  Candles come from your broker (full history); without a broker, from the NSE website (today only).
 * **All expiries**: the expiry list shows every expiry the broker offers (plus older frozen ones, marked
   *expired*). After 9 PM IST the server freezes the EOD data of **every available expiry** by itself
   (setting `FREEZE_INDICES`, default NIFTY; `MAX_FREEZE_EXPIRIES` 0 = all). It takes a few minutes because
