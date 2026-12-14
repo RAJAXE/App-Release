@@ -1,0 +1,59 @@
+// =====================================================================
+// CHART TYPE + TIMEFRAME helpers (shared by the Charting and Option Charts tabs)
+//   Candles, Hollow candles, Heikin Ashi, Bars (OHLC), Line, Area
+// =====================================================================
+const CHART_TYPES = ["Candles", "Hollow candles", "Heikin Ashi", "Bars", "Line", "Area"];
+const TIMEFRAMES = [1, 2, 3, 5, 10, 15, 20, 25, 30, 45, 60, 75, 120, 125, 180, 240, 375, 1440];
+const tfName = (m) => (m === 1440 ? "Daily" : m === 375 ? "1 session (375 min)" : m >= 60 && m % 60 === 0 ? `${m / 60} hour` : `${m} min`);
+
+/** Heikin Ashi candles: HA close = (O+H+L+C)/4, HA open = (prev HA open + prev HA close)/2. */
+function heikinAshi(list) {
+  const out = [];
+  list.forEach((k, i) => {
+    const c = (k.open + k.high + k.low + k.close) / 4;
+    const o = i ? (out[i - 1].open + out[i - 1].close) / 2 : (k.open + k.close) / 2;
+    out.push({ ...k, open: o, close: c, high: Math.max(k.high, o, c), low: Math.min(k.low, o, c) });
+  });
+  return out;
+}
+/** The prices the chart draws (and the indicators use, like TradingView): Heikin Ashi or the real candles. */
+const displayed = (type, list) => (type === "Heikin Ashi" ? heikinAshi(list) : list);
+
+/** Make the price series for a chart type. */
+function makePriceSeries(chart, LC, type, col) {
+  const up = col ? col.up : "#26a69a", dn = col ? col.down : "#ef5350";
+  if (type === "Line") return chart.addSeries(LC.LineSeries, { color: col ? col.up : "#1f3c88", lineWidth: 2 });
+  if (type === "Area") return chart.addSeries(LC.AreaSeries, { lineColor: col ? col.up : "#1f3c88", topColor: "rgba(31,60,136,.30)", bottomColor: "rgba(31,60,136,.02)", lineWidth: 2 });
+  if (type === "Bars") return chart.addSeries(LC.BarSeries, { upColor: up, downColor: dn, thinBars: false });
+  return chart.addSeries(LC.CandlestickSeries, { upColor: up, downColor: dn, borderUpColor: up, borderDownColor: dn, wickUpColor: up, wickDownColor: dn, borderVisible: true });
+}
+/** Data points for the series. colorOf(i, k) -> a colour or null (null = normal up / down colours). */
+function priceData(type, list, colorOf, upCol, dnCol, hollowDown) {
+  if (type === "Line" || type === "Area") return list.map((k) => ({ time: k.time, value: k.close }));
+  return list.map((k, i) => {
+    const isUp = k.close >= k.open, c = (colorOf && colorOf(i, k)) || (isUp ? upCol : dnCol);
+    const p = { time: k.time, open: k.open, high: k.high, low: k.low, close: k.close };
+    if (type === "Bars") return { ...p, color: c };
+    const hollow = type === "Hollow candles" ? isUp : hollowDown ? !isUp : false;   // hollow body
+    return { ...p, color: hollow ? "rgba(255,255,255,0)" : c, borderColor: c, wickColor: c };
+  });
+}
+/** Fill a timeframe <select> and handle the "Custom..." choice (any minutes from 1 to 375). */
+function setupTimeframe(sel, current, onChange) {
+  const opts = TIMEFRAMES.map((m) => `<option value="${m}">${tfName(m)}</option>`).join("") + `<option value="custom">Custom...</option>`;
+  sel.innerHTML = opts;
+  const add = (m) => { if (!TIMEFRAMES.includes(m)) { const o = document.createElement("option"); o.value = m; o.textContent = tfName(m) + " (custom)"; sel.insertBefore(o, sel.lastChild); } };
+  add(current); sel.value = String(current);
+  let prev = sel.value;
+  sel.addEventListener("change", () => {
+    if (sel.value === "custom") {
+      const m = Number(prompt("Timeframe in minutes (1 to 375):", prev));
+      if (!Number.isInteger(m) || m < 1 || m > 375) { sel.value = prev; return; }
+      add(m); sel.value = String(m);
+    }
+    prev = sel.value;
+    try { localStorage.setItem(sel.id + "_tf_" + location.pathname, sel.value); } catch {}
+    onChange();
+  });
+}
+const savedTf = (id, def) => { try { return Number(localStorage.getItem(id + "_tf_" + location.pathname)) || def; } catch { return def; } };

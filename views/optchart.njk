@@ -37,7 +37,8 @@
  <h1>Option Charts</h1>
  <label>Index <select id="index">{% for i in indices %}<option {% if i==default %}selected{% endif %}>{{i}}</option>{% endfor %}</select></label>
  <label>Expiry <select id="expiry"><option value="auto">Current weekly (auto)</option></select></label>
- <label>Timeframe <select id="interval"><option value="1">1 min</option><option value="3">3 min</option><option value="5" selected>5 min</option><option value="15">15 min</option><option value="30">30 min</option><option value="60">60 min</option></select></label>
+ <label>Timeframe <select id="interval"></select></label>
+ <label>Chart type <select id="ctype"></select></label>
  <button onclick="load(true)">Refresh</button>
  <label><input type="checkbox" id="auto" checked> Live update every <input id="every" type="number" value="15" min="5" style="width:55px"> s</label>
  <a href="/settings" style="margin-left:auto;color:#fff;font-weight:bold">&#9881; Broker settings ({{broker_name}})</a>
@@ -119,6 +120,7 @@
 <script src="/vendor/lightweight-charts.js"></script>
 <script>
 {% include "_silambam.njk" %}
+{% include "_charttype.njk" %}
 document.getElementById("silpanel").innerHTML = SIL_PANEL;
 // =====================================================================
 // 1) INPUTS - defaults as in the Pine script
@@ -143,6 +145,7 @@ document.querySelectorAll("[data-k]").forEach((el) => el.addEventListener("chang
   const k = el.dataset.k;
   P[k] = el.type === "checkbox" ? el.checked : el.type === "number" ? Number(el.value) : el.value;
   saveInputs();
+  if (k === "callCol" || k === "putCol") buildPriceSeries();
   if (el.hasAttribute("data-reload")) load(true); else { compute(); }
   if (k === "sil_alerts" && P.sil_alerts && window.Notification && Notification.permission === "default") Notification.requestPermission();
 }));
@@ -213,11 +216,22 @@ const chart = LC.createChart(chartEl, {
   timeScale: { timeVisible: true, rightOffset: 18, tickMarkFormatter: (t, type) => (type <= 2 ? ISTd.format(new Date(t * 1000)) : ISTt.format(new Date(t * 1000))) },
   localization: { timeFormatter: (t) => IST.format(new Date(t * 1000)) },
 });
-const callS = chart.addSeries(LC.CandlestickSeries, { priceLineVisible: true });
-const putS = chart.addSeries(LC.CandlestickSeries, { priceLineVisible: true });
+// ---- chart type for both legs (Candles = filled up / hollow down, as in the Pine script)
+let CTYPE = "Candles";
+try { CTYPE = localStorage.getItem("ctype_opt") || "Candles"; } catch {}
+let callS = null, putS = null, marksCall = null, marksPut = null;
+function buildPriceSeries() {
+  if (callS) { chart.removeSeries(callS); chart.removeSeries(putS); }
+  callS = makePriceSeries(chart, LC, CTYPE, { up: P.callCol, down: P.callCol });
+  putS = makePriceSeries(chart, LC, CTYPE, { up: P.putCol, down: P.putCol });
+  marksCall = LC.createSeriesMarkers(callS, []); marksPut = LC.createSeriesMarkers(putS, []);
+}
+buildPriceSeries();
+const ctypeSel = document.getElementById("ctype");
+ctypeSel.innerHTML = CHART_TYPES.map((t) => `<option ${t === CTYPE ? "selected" : ""}>${t}</option>`).join("");
+ctypeSel.onchange = () => { CTYPE = ctypeSel.value; try { localStorage.setItem("ctype_opt", CTYPE); } catch {} buildPriceSeries(); compute(); };
 const stS = chart.addSeries(LC.LineSeries, { lineWidth: 2, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
 const SS = silambamSeries(chart, LC);
-let marksCall = LC.createSeriesMarkers(callS, []), marksPut = LC.createSeriesMarkers(putS, []);
 
 let D = null, X0 = [], R = null, ST = null, SB = null, lastKey = "", alerted = "";
 const f2 = (v) => (v == null || isNaN(v) ? "-" : Number(v).toFixed(2));
@@ -225,23 +239,21 @@ const hexA = (hex, transp) => { const n = parseInt(hex.slice(1), 16); return `rg
 
 /** Candle colours: call blue / put orange; filled = closed up, hollow = closed down; Elder Impulse on the analysed leg. */
 function styled(list, col, analysed) {
-  return list.map((k, i) => {
-    let c = col;
-    if (analysed && P.sil_on && P.sil_elderBars && SB) c = silElderColor(SB, i);
-    const up = k.close >= k.open;
-    return { time: k.time, open: k.open, high: k.high, low: k.low, close: k.close, color: up ? c : "rgba(255,255,255,0)", borderColor: c, wickColor: c };
-  });
+  return priceData(CTYPE, list, analysed && P.sil_on && P.sil_elderBars && SB ? (i) => silElderColor(SB, i) : null, col, col, true);
 }
 
 /** Work out every indicator on the chosen leg and feed the series. */
 function compute() {
   if (!D) return;
   const call = D.call, put = D.put, useCall = P.applyTo === "Call";
-  X0 = useCall ? call : put;
-  const ax = X0;
+  X0 = useCall ? call : put;                                       // real prices of the analysed leg
+  const callD = displayed(CTYPE, call), putD = displayed(CTYPE, put); // drawn prices (Heikin Ashi or real)
+  const ax = useCall ? callD : putD;                                // indicators use the drawn prices, like TradingView
   POS = X0.map((k) => AT.get(k.time));
   if (ax.length) { ST = supertrend(ax, P.stFactor, P.stAtrPeriod); R = renko(ax); SB = silambamCalc(ax, P); } else { ST = R = SB = null; }
-  callS.setData(styled(call, P.callCol, useCall)); putS.setData(styled(put, P.putCol, !useCall));
+  const vr = chart.timeScale().getVisibleLogicalRange();
+  callS.setData(styled(callD, P.callCol, useCall)); putS.setData(styled(putD, P.putCol, !useCall));
+  if (vr) chart.timeScale().setVisibleLogicalRange(vr);
   stS.setData(ax.map((k, i) => (P.showST && ST && i >= P.stAtrPeriod ? { time: k.time, value: ST.line[i], color: ST.dir[i] < 0 ? P.stUpCol : P.stDnCol } : { time: k.time })));
   silambamApply(SS, ax, SB, P);
   // markers: SuperTrend Buy/Sell + Silambam BUY/SELL on the analysed leg
@@ -255,7 +267,7 @@ function compute() {
   m.sort((a, b) => a.time - b.time);
   (useCall ? marksCall : marksPut).setMarkers(m); (useCall ? marksPut : marksCall).setMarkers([]);
   tables();
-  if (P.sil_on && P.sil_alerts && SB) silambamAlert(SB, ax, `${P.applyTo} ${ax.length ? ax.at(-1).strike : ""}`);
+  if (P.sil_on && P.sil_alerts && SB) silambamAlert(SB, X0, `${P.applyTo} ${ax.length ? ax.at(-1).strike : ""}`);
 }
 
 // ---- overlay: Renko bricks, Fib, CPR, next CPR, trend background (on the analysed leg)
@@ -359,7 +371,9 @@ async function load(fit) {
   lastKey = key; showLegend();
   document.getElementById("info").textContent = D.days.length ? `${D.mode}: ` + D.days.map((d) => `${d.date.slice(5)} K ${d.K} -> CALL ${d.callK} / PUT ${d.putK}`).join("  |  ") + `  |  expiry ${D.expiry}` : "";
 }
-["index", "expiry", "interval"].forEach((id) => (document.getElementById(id).onchange = () => load(true)));
+["index", "expiry"].forEach((id) => (document.getElementById(id).onchange = () => load(true)));
+setupTimeframe(document.getElementById("interval"), savedTf("interval", 5), () => load(true));
+document.querySelector('#interval option[value="1440"]').remove();   // option candles are intraday only
 let timer = null;
 function schedule() { clearInterval(timer); if (document.getElementById("auto").checked) timer = setInterval(() => load(false), Math.max(5, Number(document.getElementById("every").value) || 15) * 1000); }
 document.getElementById("auto").onchange = schedule; document.getElementById("every").onchange = schedule;

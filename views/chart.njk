@@ -36,7 +36,8 @@
 <header>
  <h1>Charting</h1>
  <label>Symbol <select id="symbol">{% for k, name in symbols %}<option value="{{k}}" {% if k==default %}selected{% endif %}>{{name}}</option>{% endfor %}</select></label>
- <label>Timeframe <select id="interval">{% for iv in intervals %}<option value="{{iv}}" {% if iv==5 %}selected{% endif %}>{{ 'Daily' if iv==1440 else iv ~ ' min' }}</option>{% endfor %}</select></label>
+ <label>Timeframe <select id="interval"></select></label>
+ <label>Chart type <select id="ctype"></select></label>
  <button onclick="load(true)">Refresh</button>
  <label><input type="checkbox" id="auto" checked> Live update every <input id="every" type="number" value="15" min="5" style="width:55px"> s</label>
  <a href="/settings" style="margin-left:auto;color:#fff;font-weight:bold">&#9881; Broker settings ({{broker_name}})</a>
@@ -134,6 +135,7 @@
 <script src="/vendor/lightweight-charts.js"></script>
 <script>
 {% include "_silambam.njk" %}
+{% include "_charttype.njk" %}
 document.getElementById("silpanel").innerHTML = SIL_PANEL;
 // =====================================================================
 // 1) INDICATOR INPUTS - defaults are the same as the Pine script
@@ -254,10 +256,20 @@ const chart = LC.createChart(chartEl, {
                tickMarkFormatter: (t, type) => (type <= 2 ? ISTd.format(new Date(t * 1000)) : ISTt.format(new Date(t * 1000))) },
   localization: { timeFormatter: (t) => IST.format(new Date(t * 1000)) },
 });
-const candleS = chart.addSeries(LC.CandlestickSeries, { upColor: "#26a69a", downColor: "#ef5350", borderVisible: false,
-  wickUpColor: "#26a69a", wickDownColor: "#ef5350" });
+// ---- chart type (Candles / Hollow / Heikin Ashi / Bars / Line / Area), remembered in this browser
+let CTYPE = "Candles";
+try { CTYPE = localStorage.getItem("ctype_chart") || "Candles"; } catch {}
+let candleS = null, markers = null;
+function buildPriceSeries() {
+  if (candleS) chart.removeSeries(candleS);
+  candleS = makePriceSeries(chart, LC, CTYPE);
+  markers = LC.createSeriesMarkers(candleS, []);
+}
+buildPriceSeries();
+const ctypeSel = document.getElementById("ctype");
+ctypeSel.innerHTML = CHART_TYPES.map((t) => `<option ${t === CTYPE ? "selected" : ""}>${t}</option>`).join("");
+ctypeSel.onchange = () => { CTYPE = ctypeSel.value; try { localStorage.setItem("ctype_chart", CTYPE); } catch {} buildPriceSeries(); compute(); };
 const stS = chart.addSeries(LC.LineSeries, { lineWidth: 2, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
-const markers = LC.createSeriesMarkers(candleS, []);
 const SS = silambamSeries(chart, LC);
 let SB = null;
 
@@ -265,10 +277,12 @@ let CANDLES = [], R = null, ST = null, lastKey = "";
 const f2 = (v) => (v == null || isNaN(v) ? "-" : Number(v).toFixed(2));
 
 /** Work out SuperTrend + Renko from the candles and feed the line / markers. */
+let DISP = [];                                   // what the chart draws: Heikin Ashi or the real candles
 function compute() {
   if (!CANDLES.length) return;
-  ST = supertrend(CANDLES, P.stFactor, P.stAtrPeriod);
-  R = renko(CANDLES);
+  DISP = displayed(CTYPE, CANDLES);               // indicators use the drawn prices, like TradingView
+  ST = supertrend(DISP, P.stFactor, P.stAtrPeriod);
+  R = renko(DISP);
   const showST = P.on && P.showST;
   stS.setData(CANDLES.map((k, i) => (showST && !isNaN(ST.line[i]) && i >= P.stAtrPeriod
     ? { time: k.time, value: ST.line[i], color: ST.dir[i] < 0 ? P.stUpCol : P.stDnCol } : { time: k.time })));
@@ -279,11 +293,10 @@ function compute() {
     if (ST.dir[i] > 0 && ST.dir[i - 1] < 0) m.push({ time: CANDLES[i].time, position: "aboveBar", color: P.stDnCol, shape: "arrowDown", text: "Sell" });
   }
   // SILAMBAM on the index candles (Elder Impulse colours, CPR, Gann HiLo, bands, BUY / SELL)
-  SB = P.sil_on ? silambamCalc(CANDLES, P) : null;
-  silambamApply(SS, CANDLES, SB, P);
+  SB = P.sil_on ? silambamCalc(DISP, P) : null;
+  silambamApply(SS, DISP, SB, P);
   const vr = chart.timeScale().getVisibleLogicalRange();
-  candleS.setData(CANDLES.map((k, i) => (SB && P.sil_elderBars
-    ? { ...k, color: silElderColor(SB, i), borderColor: silElderColor(SB, i), wickColor: silElderColor(SB, i) } : k)));
+  candleS.setData(priceData(CTYPE, DISP, SB && P.sil_elderBars ? (i) => silElderColor(SB, i) : null, "#26a69a", "#ef5350"));
   if (vr) chart.timeScale().setVisibleLogicalRange(vr);
   if (SB && P.sil_signals) SB.signals.forEach((s) => m.push({ time: CANDLES[s.i].time, position: s.type === "BUY" ? "belowBar" : "aboveBar",
     color: s.type === "BUY" ? "#00e676" : "#d50000", shape: s.type === "BUY" ? "arrowUp" : "arrowDown", text: s.type, size: 2 }));
@@ -539,21 +552,16 @@ async function load(fit) {
   const key = sym + "|" + iv, fresh = key !== lastKey || fit;
   const old = CANDLES; CANDLES = d.candles;
   // first load / new symbol: set everything. Later: only update the changed last candles (keeps your zoom)
-  if (fresh || !old.length || CANDLES.length < old.length || CANDLES.length - old.length > 3 || old[0].time !== CANDLES[0].time) {
-    candleS.setData(CANDLES);
-    if (fresh) chart.timeScale().setVisibleLogicalRange({ from: Math.max(0, CANDLES.length - 150), to: CANDLES.length + 18 });
-  } else {
-    for (let i = Math.max(0, old.length - 1); i < CANDLES.length; i++) candleS.update(CANDLES[i]);
-  }
   lastKey = key;
-  compute(); showLegend(CANDLES.at(-1));
+  compute();                                         // draws the chart in the chosen type (keeps your zoom)
+  if (fresh || !old.length) chart.timeScale().setVisibleLogicalRange({ from: Math.max(0, CANDLES.length - 150), to: CANDLES.length + 18 }); showLegend(CANDLES.at(-1));
   const k = CANDLES.at(-1);
   document.getElementById("info").textContent = `${CANDLES.length} candles  |  last ${IST.format(new Date(k.time * 1000))} IST` +
     (R && !isNaN(R.brick) ? `  |  brick size ${f2(R.brick)}  |  Renko direction: ${R.bricks.length ? (R.bricks.at(-1).d === 1 ? "UP" : "DOWN") : "-"}` : "") +
     (ST ? `  |  SuperTrend: ${ST.dir.at(-1) < 0 ? "UP" : "DOWN"} ${f2(ST.line.at(-1))}` : "");
 }
 document.getElementById("symbol").onchange = () => { load(true); loadSyn(); };
-document.getElementById("interval").onchange = () => load(true);
+setupTimeframe(document.getElementById("interval"), savedTf("interval", 5), () => { load(true); });
 let timer = null;
 function schedule() {
   clearInterval(timer);

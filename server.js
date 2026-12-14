@@ -684,8 +684,10 @@ const KITE_TOKENS = { NIFTY: 256265, BANKNIFTY: 260105, FINNIFTY: 257801, MIDCPN
 const UPSTOX_KEYS = { ...UPSTOX_INDEX, INDIAVIX: "NSE_INDEX|India VIX" };
 const DHAN_IDS = { ...INDICES, INDIAVIX: VIX_DHAN_ID };
 const NSE_CHART_NAME = { NIFTY: "NIFTY 50", BANKNIFTY: "NIFTY BANK", FINNIFTY: "NIFTY FINANCIAL SERVICES", MIDCPNIFTY: "NIFTY MIDCAP SELECT", INDIAVIX: "INDIA VIX" };
-const CHART_INTERVALS = [1, 3, 5, 15, 30, 60, 1440];            // minutes (1440 = daily)
-const DAYS_BACK = (iv) => (iv === 1440 ? 400 : iv >= 30 ? 45 : iv >= 5 ? 12 : 5);   // enough history for ATR / SuperTrend
+const CHART_INTERVALS = [1, 2, 3, 5, 10, 15, 20, 25, 30, 45, 60, 75, 120, 125, 180, 240, 375, 1440];   // minutes (375 = whole session, 1440 = daily)
+/** Any whole number of minutes from 1 to 375, or 1440 (daily), is allowed (custom timeframe). */
+const okInterval = (iv) => Number.isInteger(iv) && ((iv >= 1 && iv <= 375) || iv === 1440);
+const DAYS_BACK = (iv) => (iv === 1440 ? 400 : iv >= 120 ? 85 : iv >= 30 ? 45 : iv >= 5 ? 12 : 5);   // enough history for ATR / SuperTrend
 
 /** Join small candles into bigger ones (buckets start at 9:15 AM IST, like the exchange). */
 function groupCandles(c, iv) {
@@ -715,7 +717,8 @@ async function dhanCandles(sym, iv, from, to, inst = null) {
     open: r.open[i], high: r.high[i], low: r.low[i], close: r.close[i], volume: (r.volume || [])[i] || 0 }));
 }
 async function kiteCandles(sym, iv, from, to, inst = null) {
-  const name = { 1: "minute", 3: "3minute", 5: "5minute", 15: "15minute", 30: "30minute", 60: "60minute", 1440: "day" }[iv];
+  const names = { 1: "minute", 3: "3minute", 5: "5minute", 15: "15minute", 30: "30minute", 60: "60minute", 1440: "day" };
+  const base = iv === 1440 ? 1440 : [60, 30, 15, 5, 3, 1].find((b) => iv % b === 0), name = names[base];   // bigger frames are joined later
   const c = (await kiteGet(`/instruments/historical/${inst ? inst.id : KITE_TOKENS[sym]}/${name}`, [["from", `${from} 09:00:00`], ["to", `${to} 23:59:59`]])).candles || [];
   return c.map((k) => ({ time: Math.floor(Date.parse(k[0]) / 1000), open: k[1], high: k[2], low: k[3], close: k[4], volume: k[5] || 0 }));
 }
@@ -743,7 +746,7 @@ async function nseCandles(sym, nseId = null) {
 const candleMem = new Map();
 async function getCandles(sym, iv) {
   if (!CHART_SYMBOLS[sym]) throw new Error("Unknown symbol");
-  if (!CHART_INTERVALS.includes(iv)) throw new Error("Bad interval");
+  if (!okInterval(iv)) throw new Error("Timeframe must be 1 to 375 minutes, or daily");
   const key = sym + "|" + iv, hit = candleMem.get(key);
   if (hit && Date.now() - hit.t < 5000) return hit.v;
   const to = istNow().date, from = addDays(to, -DAYS_BACK(iv)), problems = [], ls = LIVE_SOURCE();
@@ -838,7 +841,7 @@ function triangleStrikes(prevDay, gap, mode, atmIn, nScan) {
 
 const optMem = new Map();
 async function getOptionCandles(q) {
-  const index = INDICES[q.index] ? q.index : DEFAULT_INDEX, iv = CHART_INTERVALS.includes(Number(q.interval)) && Number(q.interval) !== 1440 ? Number(q.interval) : 5;
+  const index = INDICES[q.index] ? q.index : DEFAULT_INDEX, iv = okInterval(Number(q.interval)) && Number(q.interval) !== 1440 ? Number(q.interval) : 5;
   const mode = ["Triangle", "Wide range", "ATM"].includes(q.mode) ? q.mode : "Triangle";
   const gap = Number(q.gap) > 0 ? Number(q.gap) : TICK_STEP[index] || 50;
   const atmIn = Number(q.atm) || 0, nScan = Math.max(0, Math.min(4, Number(q.nscan ?? 2))), daysBack = Math.max(1, Math.min(30, Number(q.days) || 3));
