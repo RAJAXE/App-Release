@@ -757,6 +757,38 @@ async function getCandles(sym, iv) {
 
 
 // =====================================================================
+// CHARTING TAB: "Nifty Synthetic Levels + Triangle" indicator data
+//  For each of the last N trading days: that day's OFFICIAL option closes / highs / lows
+//  (frozen End of Day file, otherwise NSE's official bhavcopy). The page works out the levels.
+// =====================================================================
+async function synDays(index, expiry, want) {
+  const now = istNow(), out = [];
+  let day = now.date;
+  const todayDone = weekdayOf(day) < 5 && now.minutes >= 930;          // today's session is over (3:30 PM)
+  if (!todayDone) day = addDays(day, -1);
+  const tries = [];
+  for (let n = 0; tries.length < want + 4 && n < 40; n++, day = addDays(day, -1)) {
+    if (weekdayOf(day) < 5 && day <= expiry) tries.push(day);
+  }
+  const slim = (rows) => rows.map((r) => ({ strike: r.strike,
+    ce: { close: r.ce.close, high: r.ce.high, low: r.ce.low }, pe: { close: r.pe.close, high: r.pe.high, low: r.pe.low } }));
+  const loadOne = async (d) => {
+    const f = snapshotPath(index, expiry, d);
+    if (fs.existsSync(f)) { const s = readJSON(f, null); if (s && s.rows && s.rows.length) return { trade_date: d, spot: s.spot, rows: slim(s.rows), from: "frozen" }; }
+    if (EOD_SOURCE() !== "nse") return null;
+    try {
+      const c = await within(nseEodChain(index, expiry, d), 8000);
+      return { trade_date: d, spot: c.spot, rows: slim(c.rows), from: "NSE bhavcopy" };
+    } catch { return null; }                                           // holiday / not published / slow
+  };
+  const got = await Promise.all(tries.map(loadOne));
+  for (const g of got) if (g && out.length < want) out.push(g);
+  return out;
+}
+const TICK_STEP = { NIFTY: 50, BANKNIFTY: 100, FINNIFTY: 50, MIDCPNIFTY: 25 };
+
+
+// =====================================================================
 // WHICH DATA TO SHOW: frozen EOD / live / saved / demo
 // =====================================================================
 const snapshotPath = (i, e, d) => path.join(SNAPSHOT_FOLDER, `${i}_${e}_${d}.json`);
@@ -1241,6 +1273,20 @@ app.get("/api/eod/summary", wrap(async (req) => {
   return eodSummary(index);
 }));
 app.get("/chart", (req, res) => view(res, "chart.njk", { symbols: CHART_SYMBOLS, intervals: CHART_INTERVALS, default: DEFAULT_INDEX, ...commonCtx() }));
+app.get("/api/synlevels", wrap(async (req) => {
+  const index = String(req.query.index || DEFAULT_INDEX);
+  if (!INDICES[index]) return { days: [], note: "Synthetic levels work on the four indices only (not INDIA VIX)." };
+  let expiry = String(req.query.expiry || "");
+  const list = await getExpiries(index, true);
+  if (!expiry || expiry === "auto") {                                   // nearest weekly that is not over yet
+    const now = istNow();
+    expiry = list.find((e) => e > now.date || (e === now.date && now.minutes < 930)) || list.at(-1);
+  }
+  const want = Math.max(1, Math.min(11, Number(req.query.days || 11)));
+  const days = await synDays(index, expiry, want);
+  return { index, expiry, expiries: list, gap: TICK_STEP[index] || 50, days,
+           note: days.length ? "" : `No official End of Day data found for ${index} ${expiry} yet.` };
+}));
 app.get("/api/candles", wrap((req) => getCandles(String(req.query.symbol || DEFAULT_INDEX), Number(req.query.interval || 5))));
 app.get("/vendor/lightweight-charts.js", (req, res) => res.sendFile(path.join(__dirname, "node_modules", "lightweight-charts", "dist", "lightweight-charts.standalone.production.js")));
 app.get("/api/chain", wrap((req) => getChain(indexOk(req.query.index || DEFAULT_INDEX), expiryOk(req.query.expiry), req.query.live === "1")));

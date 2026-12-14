@@ -25,6 +25,11 @@
  .row input[type=number],.row select{width:100px;padding:3px 5px;font-size:13px}
  .row input[type=color]{width:46px;height:24px;padding:0;border:1px solid #ccc}
  .note{font-size:11px;color:#666;margin-top:8px}
+ .synbox{margin-top:10px;background:#fff;border:1px solid #dde2ea;border-radius:8px;padding:8px 12px;font-size:13px}
+ .synbox:empty{display:none}
+ .synbox table{border-collapse:collapse;margin-top:6px}
+ .synbox td,.synbox th{border:1px solid #dde2ea;padding:3px 9px;text-align:right}
+ .synbox th{background:#e9eef6;text-align:left}
  .demo{background:#fff3cd;color:#7a5a00;padding:6px 20px;font-size:13px}
  @media(max-width:900px){.main{flex-direction:column}.side{flex:none;max-height:none}}
 </style></head><body>
@@ -43,7 +48,10 @@
 <div class="bar"><span id="src" class="src">Loading...</span><span id="info"></span></div>
 
 <div class="main">
+ <div style="flex:1 1 auto;min-width:0">
  <div class="chartbox"><div id="chart"></div><canvas id="overlay"></canvas><div id="legend"></div></div>
+ <div id="synbox" class="synbox"></div>
+ </div>
 
  <!-- ===== INDICATOR SETTINGS (same inputs as the Pine script) ===== -->
  <div class="side" id="side">
@@ -83,7 +91,38 @@
   <div class="row"><label>Show Buy/Sell Signals</label><input type="checkbox" data-k="showSTSignals"></div>
   <div class="row"><label>Shade Background by Trend</label><input type="checkbox" data-k="showSTBg"></div>
 
+  <h3 style="margin-top:18px;font-size:14px">Nifty Synthetic Levels + Triangle</h3>
+  <div class="row"><label for="s_on">Show this indicator</label><input type="checkbox" data-k="s_on" id="s_on"></div>
+  <h3>Option chain</h3>
+  <div class="row"><label>Expiry</label><select data-k="s_expiry" id="s_expiry"><option value="auto">Current weekly (auto)</option></select></div>
+  <div class="row"><label>Strike gap (0 = automatic)</label><input type="number" data-k="s_gap" min="0"></div>
+  <div class="row"><label>Strikes to scan each side (newest day)</label><input type="number" data-k="s_nSide" min="2" max="9"></div>
+  <div class="row"><label>Centre strike (0 = automatic)</label><input type="number" data-k="s_ctr" min="0"></div>
+  <h3>Days</h3>
+  <div class="row"><label>Past days to keep on chart (0 to 10)</label><input type="number" data-k="s_pastDays" min="0" max="10"></div>
+  <div class="row"><label>Strikes to scan each side (past days)</label><input type="number" data-k="s_nHist" min="1" max="6"></div>
+  <div class="row"><label>Fade past days (0 = same colour, 90 = very faint)</label><input type="number" data-k="s_fade" min="0" max="90"></div>
+  <div class="row"><label>Show labels on past days</label><input type="checkbox" data-k="s_pastLbl"></div>
+  <div class="row"><label title="If the next trading day is an NSE holiday, set 1 to move the newest lines one more day ahead.">Holiday skip (extra days)</label><input type="number" data-k="s_extraDays" min="0" max="7"></div>
+  <h3>Lines</h3>
+  <div class="row"><label>Synthetic Future</label><span><input type="checkbox" data-k="s_showSF"> <input type="color" data-k="s_colSF"></span></div>
+  <div class="row"><label>Synthetic Future High / Low</label><span><input type="checkbox" data-k="s_showSFH"> <input type="color" data-k="s_colSFH"> <input type="color" data-k="s_colSFL"></span></div>
+  <div class="row"><label>Syn Fut High BEP / Low BEP</label><span><input type="checkbox" data-k="s_showBB"> <input type="color" data-k="s_colBBH"> <input type="color" data-k="s_colBBL"></span></div>
+  <div class="row"><label>Break-even High / Mid / Low</label><span><input type="checkbox" data-k="s_showBEP"> <input type="color" data-k="s_colBEP"></span></div>
+  <div class="row"><label>Triangle corners</label><span><input type="checkbox" data-k="s_showTri"> <input type="color" data-k="s_colTri"></span></div>
+  <div class="row"><label>Wide range corners</label><span><input type="checkbox" data-k="s_showWid"> <input type="color" data-k="s_colWid"></span></div>
+  <div class="row"><label>Line width</label><input type="number" data-k="s_lineW" min="1" max="5"></div>
+  <div class="row"><label>Show table</label><input type="checkbox" data-k="s_showTbl"></div>
+  <h3>Labels</h3>
+  <div class="row"><label>Label position</label><select data-k="s_lblPos"><option>Above line</option><option>Below line</option></select></div>
+  <div class="row"><label>Label distance to the right (bars)</label><input type="number" data-k="s_lblOff" min="1" max="50"></div>
+  <div class="row"><label>Stagger for nearby labels (bars)</label><input type="number" data-k="s_lblStag" min="0" max="50"></div>
+  <div class="row"><label>Label text size</label><select data-k="s_lblSize"><option>Tiny</option><option>Small</option><option>Normal</option><option>Large</option></select></div>
+  <div class="row"><label>Label background box</label><input type="checkbox" data-k="s_lblBg"></div>
+
   <button class="sec" style="margin-top:10px" onclick="resetInputs()">Reset to defaults</button>
+  <div class="note">Synthetic levels: each day's lines (9:15 AM to 3:30 PM) come from the PREVIOUS trading day's
+   official option close / high / low (frozen End of Day data, or NSE's bhavcopy). Use a 5 or 15 min chart.</div>
   <div class="note">Settings are remembered in this browser. Renko bricks are built from candle closes,
    exactly like the Pine script (brick size from ATR / fixed / percent).</div>
  </div>
@@ -99,6 +138,12 @@ const DEFAULTS = {
   brickMode: "ATR", atrLen: 14, atrMult: 1.0, fixedSize: 1.0, pctSize: 0.5,
   bullCol: "#26a69a", bearCol: "#ef5350", showFill: true, fillTrans: 80, showLabels: true, numBricks: 50,
   showFib: true, fibA: 44.0, fibB: 50.0, fibC: 66.0, fibLineTrans: 35, fibZoneTrans: 88, showFibZone: true, fibLineWidth: 1, showFibLabels: true,
+  s_on: true, s_expiry: "auto", s_gap: 0, s_nSide: 6, s_ctr: 0,
+  s_pastDays: 10, s_nHist: 2, s_fade: 50, s_pastLbl: false, s_extraDays: 0,
+  s_showSF: true, s_colSF: "#00e676", s_showSFH: true, s_colSFH: "#00897b", s_colSFL: "#ff5252",
+  s_showBB: true, s_colBBH: "#00bcd4", s_colBBL: "#e040fb", s_showBEP: true, s_colBEP: "#9c27b0",
+  s_showTri: true, s_colTri: "#ff9800", s_showWid: true, s_colWid: "#fbc02d", s_lineW: 2, s_showTbl: true,
+  s_lblPos: "Above line", s_lblOff: 5, s_lblStag: 12, s_lblSize: "Small", s_lblBg: false,
   showST: true, stAtrPeriod: 10, stFactor: 3.0, stUpCol: "#26a69a", stDnCol: "#ef5350", showSTSignals: true, showSTBg: false,
 };
 const MINTICK = 0.05;                                         // NSE index tick size
@@ -116,9 +161,10 @@ function fillInputs() {
 document.querySelectorAll("[data-k]").forEach((el) => el.addEventListener("change", () => {
   const k = el.dataset.k;
   P[k] = el.type === "checkbox" ? el.checked : el.type === "number" ? Number(el.value) : el.value;
-  saveInputs(); compute(); render();
+  saveInputs();
+  if (k === "s_expiry" || (k === "s_on" && P.s_on)) loadSyn(); else { compute(); computeSyn(); render(); }
 }));
-function resetInputs() { P = { ...DEFAULTS }; saveInputs(); fillInputs(); compute(); render(); }
+function resetInputs() { P = { ...DEFAULTS }; saveInputs(); fillInputs(); compute(); loadSyn(); }
 fillInputs();
 
 // =====================================================================
@@ -226,6 +272,140 @@ function compute() {
   markers.setMarkers(m);
 }
 
+
+// =====================================================================
+// 2b) NIFTY SYNTHETIC LEVELS + TRIANGLE (same formulas as the Pine script)
+// =====================================================================
+let SYNRAW = null, SYN = [];                      // raw days from the server / worked-out levels per day
+const SYN_GAP = { NIFTY: 50, BANKNIFTY: 100, FINNIFTY: 50, MIDCPNIFTY: 25 };
+const dayOf = (sec) => new Date((sec + 19800) * 1000).toISOString().slice(0, 10);          // IST date of a time
+const istSec = (d, hh, mm) => Date.parse(`${d}T${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}:00+05:30`) / 1000;
+const nextWeekday = (d, n = 1) => { const t = new Date(d + "T00:00:00Z"); let k = 0;
+  while (k < n) { t.setUTCDate(t.getUTCDate() + 1); if (t.getUTCDay() % 6) k++; } return t.toISOString().slice(0, 10); };
+
+async function loadSyn() {
+  const sym = document.getElementById("symbol").value;
+  if (!P.s_on || !SYN_GAP[sym]) { SYNRAW = null; computeSyn(); return; }
+  try {
+    const d = await (await fetch(`/api/synlevels?index=${sym}&expiry=${encodeURIComponent(P.s_expiry || "auto")}&days=11`)).json();
+    SYNRAW = d.error ? { days: [], note: d.error } : d;
+    const sel = document.getElementById("s_expiry");          // fill the expiry list once per symbol
+    sel.innerHTML = `<option value="auto">Current weekly (auto${d.expiry ? ": " + d.expiry : ""})</option>` +
+      (d.expiries || []).map((e) => `<option ${e === P.s_expiry ? "selected" : ""}>${e}</option>`).join("");
+    if (P.s_expiry !== "auto" && !(d.expiries || []).includes(P.s_expiry)) sel.value = "auto";
+  } catch (e) { SYNRAW = { days: [], note: "Could not load synthetic levels" }; }
+  computeSyn(); render();
+}
+
+/** Levels of one day from the previous day's option chain. n = strikes to scan each side. */
+function synLevels(day, n, gap) {
+  const by = new Map(day.rows.map((r) => [r.strike, r]));
+  const ctr = P.s_ctr > 0 ? P.s_ctr : Math.round(day.spot / gap) * gap;
+  let K = null, best = Infinity;
+  for (let i = -n; i <= n; i++) {                                   // COMMON ATM: smallest |CE close - PE close|
+    const r = by.get(ctr + i * gap);
+    if (!r || r.ce.close == null || r.pe.close == null) continue;
+    const g = Math.abs(r.ce.close - r.pe.close);
+    if (g < best) { best = g; K = r.strike; }
+  }
+  if (K == null) return null;
+  const r = by.get(K), C = r.ce.close, Pp = r.pe.close, CH = r.ce.high, CL = r.ce.low, PH = r.pe.high, PL = r.pe.low;
+  const L = { K, C, P: Pp };
+  L.sf = K + C - Pp;                                                // Synthetic Future
+  if (CH != null && PL != null) L.sfh = K + (CH - PL);              // Synthetic Future HIGH
+  if (PH != null && CL != null) L.sfl = K - (PH - CL);              // Synthetic Future LOW
+  if (L.sfh != null) { const KH = Math.round(L.sfh / gap) * gap, rh = by.get(KH); if (rh && rh.pe.low != null) { L.KH = KH; L.bbh = KH - rh.pe.low; } }
+  if (L.sfl != null) { const KL = Math.round(L.sfl / gap) * gap, rl = by.get(KL); if (rl && rl.ce.low != null) { L.KL = KL; L.bbl = KL + rl.ce.low; } }
+  if (CH != null && PH != null) L.bepH = ((K + CH) + (K - PH)) / 2;  // Break-even High
+  if (CL != null && PL != null) L.bepL = ((K + CL) + (K - PL)) / 2;  // Break-even Low
+  if (L.bepH != null && L.bepL != null) L.bepM = (L.bepH + L.bepL) / 2;
+  const T = Math.ceil(((C + Pp) / 2) / gap) * gap, W = Math.round((C + Pp) / gap) * gap;   // triangle / wide triangle
+  Object.assign(L, { T, W, triLo: K - T, triHi: K + T, widLo: K - W, widHi: K + W });
+  return L;
+}
+
+/** Work out every day's levels and which day each set is drawn on. */
+function computeSyn() {
+  SYN = [];
+  const box = document.getElementById("synbox");
+  const sym = document.getElementById("symbol").value;
+  if (!P.s_on || !SYNRAW || !SYNRAW.days || !SYNRAW.days.length) {
+    box.innerHTML = P.s_on && SYN_GAP[sym] && SYNRAW && SYNRAW.note ? `<b>Synthetic levels:</b> ${SYNRAW.note}` : "";
+    return;
+  }
+  const gap = P.s_gap > 0 ? P.s_gap : SYN_GAP[sym];
+  const days = SYNRAW.days.slice(0, P.s_pastDays + 1);             // newest first
+  days.forEach((d, i) => {
+    const lv = synLevels(d, i === 0 ? P.s_nSide : P.s_nHist, gap);
+    if (!lv) return;
+    // the levels of trade date D are drawn on the NEXT trading day
+    const on = i === 0 ? nextWeekday(d.trade_date, 1 + (P.s_extraDays || 0)) : SYNRAW.days[i - 1].trade_date;
+    SYN.push({ ...lv, from: d.trade_date, on, latest: i === 0 });
+  });
+  const n = SYN[0];
+  if (!P.s_showTbl || !n) { box.innerHTML = ""; return; }
+  const row = (name, v, extra = "") => v == null ? "" : `<tr><th>${name}</th><td><b>${f2(v)}</b></td><td style="text-align:left;color:#666">${extra}</td></tr>`;
+  box.innerHTML = `<b>Nifty Synthetic Levels</b> for <b>${n.on}</b> (from ${n.from} official closes, expiry ${SYNRAW.expiry})
+   <table>${row("ATM strike (K)", n.K, `Call ${f2(n.C)} / Put ${f2(n.P)}`)}${row("Synthetic Future", n.sf)}
+   ${row("Synthetic Future HIGH", n.sfh)}${row("Synthetic Future LOW", n.sfl)}
+   ${row("Syn Fut HIGH BEP", n.bbh, n.KH != null ? `${n.KH} minus its put low` : "")}${row("Syn Fut LOW BEP", n.bbl, n.KL != null ? `${n.KL} plus its call low` : "")}
+   ${row("Break-even High", n.bepH)}${row("Break-even Mid", n.bepM)}${row("Break-even Low", n.bepL)}
+   ${row("Triangle corners", n.triLo, `${f2(n.triHi)} (common ${n.T})`)}${row("Wide range corners", n.widLo, `${f2(n.widHi)} (common ${n.W})`)}</table>`;
+}
+
+/** Draw each day's levels from 9:15 to 3:30 on the overlay. */
+function drawSyn(X, Y, W, H) {
+  if (!P.s_on || !SYN.length || !CANDLES.length) return;
+  const iv = Number(document.getElementById("interval").value), perDay = iv === 1440 ? 1 : Math.ceil(375 / iv);
+  const last = CANDLES.length - 1, pxBar = Math.max(0.5, X(1) - X(0));
+  const fs = { Tiny: 9, Small: 11, Normal: 13, Large: 15 }[P.s_lblSize] || 11;
+  for (const L of SYN) {
+    // which candles belong to that day
+    const t1 = istSec(L.on, 9, 15), t2 = istSec(L.on, 15, 30);
+    let x1 = CANDLES.findIndex((k) => (iv === 1440 ? dayOf(k.time) === L.on : k.time >= t1 && k.time < t2));
+    if (x1 < 0) { if (t1 > CANDLES[last].time) x1 = last + 1; else continue; }   // a coming day: right after the last candle
+    const x2 = x1 + perDay - 1;
+    const alpha = L.latest ? 1 : (100 - P.s_fade) / 100;
+    const levels = [
+      [P.s_showSF, L.sf, P.s_colSF, "Syn Fut", []],
+      [P.s_showSFH, L.sfh, P.s_colSFH, "Syn Fut High", [6, 4]], [P.s_showSFH, L.sfl, P.s_colSFL, "Syn Fut Low", [6, 4]],
+      [P.s_showBB, L.bbh, P.s_colBBH, "SF High BEP", [2, 3]], [P.s_showBB, L.bbl, P.s_colBBL, "SF Low BEP", [2, 3]],
+      [P.s_showBEP, L.bepH, P.s_colBEP, "BEP High", [2, 3]], [P.s_showBEP, L.bepM, P.s_colBEP, "BEP Mid", []], [P.s_showBEP, L.bepL, P.s_colBEP, "BEP Low", [2, 3]],
+      [P.s_showTri, L.triHi, P.s_colTri, "Triangle Up", [8, 4]], [P.s_showTri, L.triLo, P.s_colTri, "Triangle Down", [8, 4]],
+      [P.s_showWid, L.widHi, P.s_colWid, "Wide Up", [8, 4]], [P.s_showWid, L.widLo, P.s_colWid, "Wide Down", [8, 4]],
+    ].filter((l) => l[0] && l[1] != null);
+    const xa = X(x1) - pxBar / 2, xb = X(x2) + pxBar / 2;
+    if (xa == null || xb == null || xb < 0 || xa > W) continue;
+    ctx.lineWidth = P.s_lineW; ctx.globalAlpha = alpha;
+    for (const [, v, col, , dash] of levels) {
+      const y = Y(v); if (y == null) continue;
+      ctx.strokeStyle = col; ctx.setLineDash(dash); ctx.beginPath(); ctx.moveTo(xa, y); ctx.lineTo(xb, y); ctx.stroke();
+    }
+    ctx.setLineDash([]);
+    // labels: newest day always, past days only if switched on; nearby labels are pushed right (stagger)
+    if (L.latest || P.s_pastLbl) {
+      ctx.font = `${fs}px Arial`;
+      const placed = [];
+      const sorted = levels.map((l) => ({ v: l[1], col: l[2], text: `${l[3]} ${f2(l[1])}`, y: Y(l[1]) })).filter((l) => l.y != null).sort((a, b) => a.y - b.y);
+      for (const lb of sorted) {
+        let shift = 0;
+        while (placed.some((p) => Math.abs(p.y - lb.y) < fs + 4 && p.shift === shift) && shift < 6) shift++;
+        placed.push({ y: lb.y, shift });
+        const w = ctx.measureText(lb.text).width + 6;
+        let x = X(x2 + P.s_lblOff + shift * P.s_lblStag);
+        if (x == null) continue;
+        x = Math.min(x, W - w - 2);                                   // keep the label inside the chart
+        const yy = P.s_lblPos === "Above line" ? lb.y - 3 : lb.y + fs + 1;
+        if (P.s_lblBg) { ctx.fillStyle = "rgba(255,255,255,.9)"; ctx.fillRect(x - 3, yy - fs, w, fs + 4); ctx.strokeStyle = lb.col; ctx.lineWidth = 1; ctx.strokeRect(x - 3, yy - fs, w, fs + 4); }
+        ctx.fillStyle = lb.col; ctx.fillText(lb.text, x, yy);
+        ctx.strokeStyle = lb.col; ctx.lineWidth = 1; ctx.setLineDash([1, 2]);       // thin link from line end to label
+        ctx.beginPath(); ctx.moveTo(xb, lb.y); ctx.lineTo(x - 3, lb.y); ctx.stroke(); ctx.setLineDash([]);
+      }
+    }
+    ctx.globalAlpha = 1;
+  }
+}
+
 const hexA = (hex, transp) => { const n = parseInt(hex.slice(1), 16), a = 1 - transp / 100;
   return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`; };
 
@@ -237,11 +417,12 @@ function render() {
     ov.width = Math.round(W * dpr); ov.height = Math.round(H * dpr); ov.style.width = W + "px"; ov.style.height = H + "px";
   }
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, W, H);
-  if (!P.on || !R || !CANDLES.length) return;
+  if (!CANDLES.length) return;
   const X = (i) => ts.logicalToCoordinate(i), Y = (p) => candleS.priceToCoordinate(p);
   const last = CANDLES.length - 1, half = Math.max(1, (X(1) - X(0)) / 2);
   ctx.save(); ctx.beginPath(); ctx.rect(0, 0, W, H); ctx.clip();
 
+  if (P.on && R) {
   // background shade by SuperTrend direction
   if (P.showST && P.showSTBg && ST) {
     for (let i = P.stAtrPeriod; i <= last; i++) {
@@ -283,6 +464,8 @@ function render() {
       ctx.setLineDash([]);
     }
   }
+  }  // end of Renko part
+  drawSyn(X, Y, W, H);
   // labels: stacked so they never overlap, kept inside the chart
   TAGS.sort((a, b) => a.y - b.y);
   let prevY = -1e9;
@@ -348,7 +531,7 @@ async function load(fit) {
     (R && !isNaN(R.brick) ? `  |  brick size ${f2(R.brick)}  |  Renko direction: ${R.bricks.length ? (R.bricks.at(-1).d === 1 ? "UP" : "DOWN") : "-"}` : "") +
     (ST ? `  |  SuperTrend: ${ST.dir.at(-1) < 0 ? "UP" : "DOWN"} ${f2(ST.line.at(-1))}` : "");
 }
-document.getElementById("symbol").onchange = () => load(true);
+document.getElementById("symbol").onchange = () => { load(true); loadSyn(); };
 document.getElementById("interval").onchange = () => load(true);
 let timer = null;
 function schedule() {
@@ -356,5 +539,6 @@ function schedule() {
   if (document.getElementById("auto").checked) timer = setInterval(() => load(false), Math.max(5, Number(document.getElementById("every").value) || 15) * 1000);
 }
 document.getElementById("auto").onchange = schedule; document.getElementById("every").onchange = schedule;
-load(true); schedule();
+load(true); loadSyn(); schedule();
+setInterval(loadSyn, 5 * 60 * 1000);                     // new official data after 9 PM appears by itself
 </script></body></html>

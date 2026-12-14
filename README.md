@@ -21,6 +21,13 @@ Six tabs: **End of Day** (frozen NSE official closes), **Live Market**, **Strate
   brick (with shaded zone and price labels) and SuperTrend (10, 3) with Buy / Sell signals. Every input of the
   Pine script is in the side panel; your choices are remembered in your browser (*Reset to defaults* undoes them).
   Candles come from your broker (full history); without a broker, from the NSE website (today only).
+  The **Nifty Synthetic Levels + Triangle** indicator is also on by default (NIFTY / BANK / FIN / MIDCAP charts):
+  each trading day gets its own lines from 9:15 AM to 3:30 PM, worked out from the PREVIOUS day's official
+  option close / high / low (frozen End of Day files, or NSE's bhavcopy) at the common ATM strike:
+  Synthetic Future, Syn Fut High / Low, Syn Fut High BEP / Low BEP, Break-even High / Mid / Low, Triangle and
+  Wide range corners. Past days (up to 10) stay on the chart, faded. All Pine inputs (expiry - default current
+  weekly -, strike gap, strikes to scan, centre strike, past days, fade, holiday skip, line colours, labels,
+  table) are in the side panel. A table under the chart shows the newest day's values.
 * **All expiries**: the expiry list shows every expiry the broker offers (plus older frozen ones, marked
   *expired*). After 9 PM IST the server freezes the EOD data of **every available expiry** by itself
   (setting `FREEZE_INDICES`, default NIFTY; `MAX_FREEZE_EXPIRIES` 0 = all). It takes a few minutes because
