@@ -1,0 +1,150 @@
+// =====================================================================
+// SILAMBAM  (CPR + Gann HiLo + StdDev + Elder Impulse)  - same maths as the Pine script "silambam"
+// shared by the Charting tab and the Option Charts tab
+// =====================================================================
+const SIL_DEFAULTS = {
+  sil_on: true, sil_block: 60, sil_H: 13, sil_L: 21, sil_stdLen: 20, sil_stdMult: 1.0,
+  sil_macdF: 12, sil_macdS: 26, sil_macdG: 9, sil_ema: 13,
+  sil_showCPR: true, sil_showTom: true, sil_showClose: true, sil_showGann: true, sil_showBands: true,
+  sil_elderBars: true, sil_signals: true, sil_alerts: true,
+};
+// Pine's ta.ema: starts after `n` valid values with their simple average (skips leading gaps)
+function silEma(a, n) {
+  const out = new Array(a.length).fill(NaN), k = 2 / (n + 1); let e = NaN, cnt = 0, sum = 0;
+  for (let i = 0; i < a.length; i++) {
+    const v = a[i]; if (isNaN(v)) continue;
+    if (cnt < n) { sum += v; cnt++; if (cnt === n) { e = sum / n; out[i] = e; } }
+    else { e = v * k + e * (1 - k); out[i] = e; }
+  }
+  return out;
+}
+const silSma = (a, n) => a.map((_, i) => (i < n - 1 ? NaN : a.slice(i - n + 1, i + 1).reduce((s, v) => s + v, 0) / n));
+const silStdev = (a, n) => a.map((_, i) => { if (i < n - 1) return NaN; const w = a.slice(i - n + 1, i + 1), m = w.reduce((s, v) => s + v, 0) / n;
+  return Math.sqrt(w.reduce((s, v) => s + (v - m) ** 2, 0) / n); });          // population stdev, like ta.stdev
+
+function silambamCalc(c, S) {
+  const n = c.length, C = c.map((k) => k.close), Hh = c.map((k) => k.high), Ll = c.map((k) => k.low);
+  // --- session blocks of `sil_block` minutes counted from 9:15 AM IST of each day
+  const bms = Math.max(1, S.sil_block) * 60;
+  const blockId = (t) => { const ist = t + 19800, day = Math.floor(ist / 86400); return day * 100000 + Math.floor((ist - day * 86400 - 555 * 60) / bms); };
+  let hi = NaN, lo = NaN, cl = NaN, pH = NaN, pL = NaN, pC = NaN, tH = NaN, tL = NaN, tC = NaN, ready = false, prevB = null;
+  const pivot = [], bc = [], tc = [], r1 = [], s1 = [], tPiv = [], tBC = [], tTC = [];
+  for (let i = 0; i < n; i++) {
+    const b = blockId(c[i].time);
+    if (b !== prevB) {
+      if (!isNaN(hi)) { pH = hi; pL = lo; pC = cl; ready = true; tH = hi; tL = lo; tC = cl; }   // Pine: "store today's OHLC for tomorrow CPR"
+      hi = Hh[i]; lo = Ll[i]; cl = C[i];
+    } else { hi = Math.max(hi, Hh[i]); lo = Math.min(lo, Ll[i]); cl = C[i]; }
+    prevB = b;
+    const pv = (pH + pL + pC) / 3, b2 = (pH + pL) / 2, tpv = (tH + tL + tC) / 3, tb = (tH + tL) / 2;
+    pivot.push(ready ? pv : NaN); bc.push(ready ? b2 : NaN); tc.push(ready ? 2 * pv - b2 : NaN);
+    r1.push(ready ? 2 * pv - pL : NaN); s1.push(ready ? 2 * pv - pH : NaN);
+    tPiv.push(ready ? tpv : NaN); tBC.push(ready ? tb : NaN); tTC.push(ready ? 2 * tpv - tb : NaN);
+  }
+  // --- Gann HiLo
+  const smaH = silSma(Hh, S.sil_H), smaL = silSma(Ll, S.sil_L), hilo = [], hlv = [];
+  let v = NaN;
+  for (let i = 0; i < n; i++) {
+    const h1 = i ? (isNaN(smaH[i - 1]) ? 0 : smaH[i - 1]) : 0, l1 = i ? (isNaN(smaL[i - 1]) ? 0 : smaL[i - 1]) : 0;   // nz(...)[1]
+    const d = i && C[i] > h1 ? 1 : i && C[i] < l1 ? -1 : 0;
+    if (d !== 0) v = d;
+    hlv.push(v); hilo.push(v === -1 ? smaH[i] : smaL[i]);
+  }
+  // --- StdDev bands around Gann HiLo (x1, x1.5, x3)
+  const dev = silStdev(C, S.sil_stdLen), m = S.sil_stdMult;
+  const band = (k) => hilo.map((h, i) => h + k * m * dev[i]);
+  // --- Elder Impulse
+  const fast = silEma(C, S.sil_macdF), slow = silEma(C, S.sil_macdS), macd = fast.map((f, i) => f - slow[i]);
+  const sig = silEma(macd, S.sil_macdG), hist = macd.map((x, i) => x - sig[i]), e = silEma(C, S.sil_ema);
+  const bulls = [], bears = [];
+  for (let i = 0; i < n; i++) {
+    bulls.push(i > 0 && e[i] > e[i - 1] && hist[i] > hist[i - 1]);
+    bears.push(i > 0 && e[i] < e[i - 1] && hist[i] < hist[i - 1]);
+  }
+  const up1 = band(1), lo1 = band(-1), up15 = band(1.5), lo15 = band(-1.5), up3 = band(3), lo3 = band(-3);
+  // --- BUY: Elder bulls + close crosses ABOVE the +1.5 band AND above R1 on the same candle
+  //     SELL: Elder bears + close crosses BELOW the -1.5 band AND below S1 on the same candle
+  const xo = (a, i) => C[i] > a[i] && C[i - 1] <= a[i - 1], xu = (a, i) => C[i] < a[i] && C[i - 1] >= a[i - 1];
+  const signals = [];
+  for (let i = 1; i < n; i++) {
+    if (bulls[i] && xo(up15, i) && xo(r1, i)) signals.push({ i, type: "BUY" });
+    if (bears[i] && xu(lo15, i) && xu(s1, i)) signals.push({ i, type: "SELL" });
+  }
+  return { pivot, bc, tc, r1, s1, tPiv, tBC, tTC, hilo, hlv, up1, lo1, up15, lo15, up3, lo3, bulls, bears, signals };
+}
+
+/** Line series for Silambam on a chart (created once). */
+function silambamSeries(chart, LC) {
+  const L = (o) => chart.addSeries(LC.LineSeries, { priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, ...o });
+  return {
+    pivot: L({ color: "#000000", lineWidth: 2 }), bc: L({ color: "#000000", lineWidth: 1 }), tc: L({ color: "#000000", lineWidth: 1 }),
+    s1: L({ color: "#9c27b0", lineWidth: 1 }), r1: L({ color: "#9c27b0", lineWidth: 1 }),
+    close: L({ color: "#4caf50", lineWidth: 1 }),
+    tPiv: L({ color: "#ff9800", lineWidth: 2, lineStyle: 2 }), tBC: L({ color: "#f44336", lineWidth: 1, lineStyle: 2 }), tTC: L({ color: "#4caf50", lineWidth: 1, lineStyle: 2 }),
+    hilo: L({ lineWidth: 2 }),
+    up1: L({ color: "#2196f3", lineWidth: 3 }), lo1: L({ color: "#2196f3", lineWidth: 3 }),
+    up15: L({ color: "#880e4f", lineWidth: 1 }), lo15: L({ color: "#880e4f", lineWidth: 1 }),
+    up3: L({ color: "#000000", lineWidth: 1 }), lo3: L({ color: "#000000", lineWidth: 1 }),
+  };
+}
+/** Feed (or clear) the Silambam lines. */
+function silambamApply(SS, c, r, S) {
+  const put = (s, arr, show, colorFn) => s.setData(c.map((k, i) => (S.sil_on && show && r && !isNaN(arr[i])
+    ? (colorFn ? { time: k.time, value: arr[i], color: colorFn(i) } : { time: k.time, value: arr[i] }) : { time: k.time })));
+  const z = r || {};
+  put(SS.pivot, z.pivot, S.sil_showCPR); put(SS.bc, z.bc, S.sil_showCPR); put(SS.tc, z.tc, S.sil_showCPR);
+  put(SS.s1, z.s1, S.sil_showCPR); put(SS.r1, z.r1, S.sil_showCPR);
+  put(SS.close, c.map((k) => k.close), S.sil_showClose);
+  put(SS.tPiv, z.tPiv, S.sil_showTom); put(SS.tBC, z.tBC, S.sil_showTom); put(SS.tTC, z.tTC, S.sil_showTom);
+  put(SS.hilo, z.hilo, S.sil_showGann, (i) => (z.hlv[i] === -1 ? "#f44336" : "#4caf50"));
+  for (const k of ["up1", "lo1", "up15", "lo15", "up3", "lo3"]) put(SS[k], z[k], S.sil_showBands);
+}
+/** Elder Impulse colour of candle i (green / red / blue). */
+const silElderColor = (r, i) => (r.bulls[i] ? "#4caf50" : r.bears[i] ? "#f44336" : "#2196f3");
+/** Shaded areas between the bands (Pine fill): x = chart x of bar i, y = price -> y. */
+function silambamFills(ctx, r, n, X, Y, S, W) {
+  if (!S.sil_on || !S.sil_showBands || !r) return;
+  const area = (a, b, col) => {
+    ctx.fillStyle = col;
+    for (let i = 1; i < n; i++) {
+      if ([a[i], b[i], a[i - 1], b[i - 1]].some((v) => isNaN(v))) continue;
+      const x0 = X(i - 1), x1 = X(i); if (x0 == null || x1 == null || x1 < 0 || x0 > W) continue;
+      ctx.beginPath(); ctx.moveTo(x0, Y(a[i - 1])); ctx.lineTo(x1, Y(a[i])); ctx.lineTo(x1, Y(b[i])); ctx.lineTo(x0, Y(b[i - 1])); ctx.closePath(); ctx.fill();
+    }
+  };
+  area(r.up3, r.lo3, "rgba(33,150,243,.15)"); area(r.up15, r.lo15, "rgba(33,150,243,.15)"); area(r.up1, r.lo1, "rgba(0,0,0,.10)");
+}
+/** Silambam settings rows for the side panel. */
+const SIL_PANEL = `
+  <h3 style="margin-top:18px;font-size:14px">Silambam (CPR + Gann HiLo + StdDev + Elder)</h3>
+  <div class="row"><label>Show Silambam</label><input type="checkbox" data-k="sil_on"></div>
+  <div class="row"><label>Session Duration (Minutes)</label><input type="number" data-k="sil_block" min="1" max="360"></div>
+  <div class="row"><label>Gann HIGH Period</label><input type="number" data-k="sil_H" min="1"></div>
+  <div class="row"><label>Gann LOW Period</label><input type="number" data-k="sil_L" min="1"></div>
+  <div class="row"><label>StdDev Length</label><input type="number" data-k="sil_stdLen" min="2"></div>
+  <div class="row"><label>StdDev Multiplier</label><input type="number" data-k="sil_stdMult" min="0.1" step="0.1"></div>
+  <div class="row"><label>MACD Fast Length</label><input type="number" data-k="sil_macdF" min="1"></div>
+  <div class="row"><label>MACD Slow Length</label><input type="number" data-k="sil_macdS" min="1"></div>
+  <div class="row"><label>MACD Signal Length</label><input type="number" data-k="sil_macdG" min="1"></div>
+  <div class="row"><label>EMA Length</label><input type="number" data-k="sil_ema" min="1"></div>
+  <div class="row"><label>CPR Pivot / BC / TC + S1 / R1</label><input type="checkbox" data-k="sil_showCPR"></div>
+  <div class="row"><label>Tomorrow CPR</label><input type="checkbox" data-k="sil_showTom"></div>
+  <div class="row"><label>Close line</label><input type="checkbox" data-k="sil_showClose"></div>
+  <div class="row"><label>Gann HiLo</label><input type="checkbox" data-k="sil_showGann"></div>
+  <div class="row"><label>StdDev bands (1 / 1.5 / 3)</label><input type="checkbox" data-k="sil_showBands"></div>
+  <div class="row"><label>Elder Impulse bar colours</label><input type="checkbox" data-k="sil_elderBars"></div>
+  <div class="row"><label>BUY / SELL signals</label><input type="checkbox" data-k="sil_signals"></div>
+  <div class="row"><label>Alert on new BUY / SELL</label><input type="checkbox" data-k="sil_alerts"></div>`;
+/** Popup bar + beep + browser notification when the newest candle has a BUY / SELL. */
+let silAlerted = "";
+function silambamAlert(r, c, what) {
+  const bar = document.getElementById("alertbar");
+  if (!r || !r.signals.length || !c.length) return;
+  const s = r.signals.at(-1); if (s.i !== c.length - 1) return;
+  const key = `${what}|${c[s.i].time}|${s.type}`; if (key === silAlerted) return; silAlerted = key;
+  const txt = s.type === "BUY" ? `BUY: Elder Bulls + HiLo Green + Price crossed above R1 - ${what} at ${c[s.i].close.toFixed(2)}`
+                               : `SELL: ${what} at ${c[s.i].close.toFixed(2)}`;
+  if (bar) { bar.style.display = "block"; bar.style.background = s.type === "BUY" ? "#00a651" : "#d50000"; bar.textContent = txt; }
+  try { if (window.Notification && Notification.permission === "granted") new Notification(txt); } catch {}
+  try { const a = new AudioContext(), o = a.createOscillator(); o.connect(a.destination); o.frequency.value = s.type === "BUY" ? 880 : 440; o.start(); o.stop(a.currentTime + 0.4); } catch {}
+}

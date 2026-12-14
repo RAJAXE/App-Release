@@ -31,9 +31,13 @@ Six tabs: **End of Day** (frozen NSE official closes), **Live Market**, **Strate
 * **Option Charts tab**: the triangle CALL and PUT legs as candles in one chart. Every day the common ATM (K)
   is picked from the PREVIOUS day's official closes; *Triangle* common = (Call + Put) / 2 rounded UP to the strike
   gap, *Wide range* = (Call + Put) rounded to nearest, *ATM* = 0. CALL candles = K - common (blue), PUT candles =
-  K + common (orange); filled = closed up, hollow = closed down. Renko + Fib + SuperTrend and **Silambam**
-  (60-min CPR with S1 / R1, next-session CPR, Gann HiLo, StdDev bands, Elder Impulse colours, BUY / SELL
-  signals with a popup + beep alert) run on the leg chosen in *Apply Renko + Silambam to*. Option candles come
+  K + common (orange); filled = closed up, hollow = closed down. Renko + Fib + SuperTrend and **Silambam** run on
+  the leg chosen in *Apply Renko + Silambam to*.
+* **Silambam** (your Pine script, on both chart tabs, on by default): CPR Pivot / BC / TC and S1 / R1 from the
+  previous 60-min session block (counted from 9:15), "Tomorrow CPR", Gann HiLo (13 / 21), StdDev bands
+  (x1, x1.5, x3 around Gann HiLo, shaded), Elder Impulse candle colours (EMA 13, MACD 12/26/9), and
+  BUY / SELL = Elder bulls/bears + close crossing the 1.5 band and R1 / S1 on the same candle, with a popup,
+  beep and browser notification. All inputs are in the side panel. Option candles come
   from the broker (Dhan / Zerodha / Upstox); without a broker, from the NSE website (today only).
 * **All expiries**: the expiry list shows every expiry the broker offers (plus older frozen ones, marked
   *expired*). After 9 PM IST the server freezes the EOD data of **every available expiry** by itself

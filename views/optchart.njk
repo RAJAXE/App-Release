@@ -105,22 +105,11 @@
   <div class="row"><label>Show Buy/Sell Signals</label><input type="checkbox" data-k="showSTSignals"></div>
   <div class="row"><label>Shade Background by Trend</label><input type="checkbox" data-k="showSTBg"></div>
 
-  <h3>Silambam (CPR)</h3>
-  <div class="row"><label>Show CPR + S1 / R1</label><input type="checkbox" data-k="showCPR"></div>
-  <div class="row"><label>Show Tomorrow (next) CPR</label><input type="checkbox" data-k="showNextCPR"></div>
-  <div class="row"><label>Session minutes</label><input type="number" data-k="sessMin" min="5" max="375"></div>
-  <div class="row"><label>Show Gann HiLo</label><input type="checkbox" data-k="showGann"></div>
-  <div class="row"><label>Gann HiLo period</label><input type="number" data-k="gannLen" min="1"></div>
-  <div class="row"><label>Show StdDev bands</label><input type="checkbox" data-k="showBands"></div>
-  <div class="row"><label>Bands length</label><input type="number" data-k="bandLen" min="2"></div>
-  <div class="row"><label>Bands StdDev multiplier</label><input type="number" data-k="bandMult" min="0.1" step="0.1"></div>
-  <div class="row"><label>Candle colour</label><select data-k="candleMode"><option>Up/Down</option><option>Elder Impulse</option></select></div>
-  <div class="row"><label>Elder EMA length</label><input type="number" data-k="elderEma" min="1"></div>
-  <div class="row"><label>MACD fast / slow / signal</label><span><input type="number" data-k="macdF" min="1" style="width:42px"><input type="number" data-k="macdS" min="1" style="width:42px"><input type="number" data-k="macdG" min="1" style="width:42px"></span></div>
-  <div class="row"><label>Show BUY / SELL signals</label><input type="checkbox" data-k="showSig"></div>
-  <div class="row"><label>Alert on new BUY / SELL</label><input type="checkbox" data-k="alerts"></div>
+  <div id="silpanel"></div>
 
   <button class="sec" style="margin-top:10px" onclick="resetInputs()">Reset to defaults</button>
+  <div class="note">Silambam: CPR from the previous session block, Gann HiLo, StdDev bands on Gann HiLo, Elder Impulse;
+   BUY = Elder bulls + close crosses above the +1.5 band and R1 on the same candle, SELL = the opposite.</div>
   <div class="note">Every day the triangle is worked out from the PREVIOUS day's official closes (common ATM = smallest CE-PE close gap).
    Left corner (K - common) CALL = blue candles, right corner (K + common) PUT = orange candles. Filled body = closed UP, hollow body = closed DOWN.</div>
   <div class="note">Settings are remembered in this browser.</div>
@@ -129,6 +118,8 @@
 
 <script src="/vendor/lightweight-charts.js"></script>
 <script>
+{% include "_silambam.njk" %}
+document.getElementById("silpanel").innerHTML = SIL_PANEL;
 // =====================================================================
 // 1) INPUTS - defaults as in the Pine script
 // =====================================================================
@@ -139,8 +130,7 @@ const DEFAULTS = {
   bullCol: "#26a69a", bearCol: "#ef5350", showFill: true, fillTrans: 80, showRLabel: true, numBricks: 50, showRTable: true,
   showFib: true, fibA: 44.0, fibB: 50.0, fibC: 66.0, fibLineTrans: 35, fibZoneTrans: 88, showFibZone: true, fibLineWidth: 1, showFibLabels: true,
   showST: true, stAtrPeriod: 10, stFactor: 3.0, stUpCol: "#26a69a", stDnCol: "#ef5350", showSTSignals: true, showSTBg: false,
-  showCPR: true, showNextCPR: true, sessMin: 60, showGann: true, gannLen: 3, showBands: true, bandLen: 20, bandMult: 2.0,
-  candleMode: "Up/Down", elderEma: 13, macdF: 12, macdS: 26, macdG: 9, showSig: true, alerts: true,
+  ...SIL_DEFAULTS, sil_elderBars: false,           // keep CALL blue / PUT orange; tick "Elder Impulse bar colours" to colour the analysed leg
 };
 const MINTICK = 0.05;
 let P = { ...DEFAULTS };
@@ -154,7 +144,7 @@ document.querySelectorAll("[data-k]").forEach((el) => el.addEventListener("chang
   P[k] = el.type === "checkbox" ? el.checked : el.type === "number" ? Number(el.value) : el.value;
   saveInputs();
   if (el.hasAttribute("data-reload")) load(true); else { compute(); }
-  if (k === "alerts" && P.alerts && window.Notification && Notification.permission === "default") Notification.requestPermission();
+  if (k === "sil_alerts" && P.sil_alerts && window.Notification && Notification.permission === "default") Notification.requestPermission();
 }));
 function resetInputs() { P = { ...DEFAULTS }; saveInputs(); fillInputs(); load(true); }
 fillInputs();
@@ -209,45 +199,6 @@ function renko(c) {
   }
   return { bricks, rTop, rBot, brick };
 }
-/** SILAMBAM: CPR of each session block from the PREVIOUS block, S1/R1, next-block CPR, Gann HiLo, bands, Elder, signals. */
-function silambam(c) {
-  const sm = Math.max(5, P.sessMin), blockOf = (t) => { const ist = t + 19800, day = Math.floor(ist / 86400), m = Math.floor((ist % 86400) / 60) - 555;
-    return day * 1000 + Math.floor(Math.max(m, 0) / sm); };
-  // high / low / close of every block
-  const blocks = [], idx = new Map();
-  c.forEach((k, i) => { const b = blockOf(k.time); let B = idx.get(b);
-    if (!B) { B = { id: b, h: k.high, l: k.low, c: k.close, i0: i, i1: i }; idx.set(b, B); blocks.push(B); }
-    else { B.h = Math.max(B.h, k.high); B.l = Math.min(B.l, k.low); B.c = k.close; B.i1 = i; } });
-  const cprOf = (B) => { const pv = (B.h + B.l + B.c) / 3, bc0 = (B.h + B.l) / 2, tc0 = 2 * pv - bc0;
-    return { pv, tc: Math.max(tc0, bc0), bc: Math.min(tc0, bc0), r1: 2 * pv - B.l, s1: 2 * pv - B.h }; };
-  const cpr = blocks.map((B, j) => (j ? { ...cprOf(blocks[j - 1]), i0: B.i0, i1: B.i1 } : null)).filter(Boolean);
-  const next = blocks.length ? { ...cprOf(blocks.at(-1)), i0: blocks.at(-1).i1 + 1 } : null;   // for the coming block
-  const perBar = new Array(c.length).fill(null); cpr.forEach((x) => { for (let i = x.i0; i <= x.i1; i++) perBar[i] = x; });
-  // Gann HiLo activator
-  const H = c.map((k) => k.high), L = c.map((k) => k.low), C = c.map((k) => k.close);
-  const sh = sma(H, P.gannLen), sl = sma(L, P.gannLen), gann = [], gdir = []; let d = 0;
-  for (let i = 0; i < c.length; i++) {
-    if (i > 0 && C[i] > sh[i - 1]) d = 1; else if (i > 0 && C[i] < sl[i - 1]) d = -1;
-    gdir.push(d); gann.push(d === 1 ? sl[i] : d === -1 ? sh[i] : NaN);
-  }
-  // StdDev bands
-  const mid = sma(C, P.bandLen), sd = stdev(C, P.bandLen);
-  const upB = mid.map((m, i) => m + P.bandMult * sd[i]), loB = mid.map((m, i) => m - P.bandMult * sd[i]);
-  // Elder Impulse: EMA slope + MACD histogram slope
-  const e = ema(C, P.elderEma), mf = ema(C, P.macdF), ms = ema(C, P.macdS), macd = mf.map((v, i) => v - ms[i]);
-  const sig = ema(macd.map((v) => (isNaN(v) ? 0 : v)), P.macdG), hist = macd.map((v, i) => v - sig[i]);
-  const elder = c.map((_, i) => (i === 0 || isNaN(e[i - 1]) || isNaN(hist[i - 1]) ? 0
-    : e[i] > e[i - 1] && hist[i] > hist[i - 1] ? 1 : e[i] < e[i - 1] && hist[i] < hist[i - 1] ? -1 : 0));
-  // BUY: close crosses above the CPR top while Gann is up.  SELL: close crosses below the CPR bottom while Gann is down.
-  const signals = [];
-  for (let i = 1; i < c.length; i++) {
-    const x = perBar[i], xp = perBar[i - 1]; if (!x || !xp) continue;
-    if (C[i] > x.tc && C[i - 1] <= xp.tc && gdir[i] === 1) signals.push({ i, type: "BUY" });
-    if (C[i] < x.bc && C[i - 1] >= xp.bc && gdir[i] === -1) signals.push({ i, type: "SELL" });
-  }
-  return { cpr, next, gann, gdir, upB, loB, mid, elder, signals };
-}
-
 // =====================================================================
 // 3) CHART
 // =====================================================================
@@ -265,10 +216,7 @@ const chart = LC.createChart(chartEl, {
 const callS = chart.addSeries(LC.CandlestickSeries, { priceLineVisible: true });
 const putS = chart.addSeries(LC.CandlestickSeries, { priceLineVisible: true });
 const stS = chart.addSeries(LC.LineSeries, { lineWidth: 2, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
-const gannS = chart.addSeries(LC.LineSeries, { lineWidth: 2, lineStyle: 2, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
-const upS = chart.addSeries(LC.LineSeries, { lineWidth: 1, color: "rgba(120,120,160,.7)", priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
-const loS = chart.addSeries(LC.LineSeries, { lineWidth: 1, color: "rgba(120,120,160,.7)", priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
-const midS = chart.addSeries(LC.LineSeries, { lineWidth: 1, lineStyle: 1, color: "rgba(120,120,160,.45)", priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
+const SS = silambamSeries(chart, LC);
 let marksCall = LC.createSeriesMarkers(callS, []), marksPut = LC.createSeriesMarkers(putS, []);
 
 let D = null, X0 = [], R = null, ST = null, SB = null, lastKey = "", alerted = "";
@@ -279,7 +227,7 @@ const hexA = (hex, transp) => { const n = parseInt(hex.slice(1), 16); return `rg
 function styled(list, col, analysed) {
   return list.map((k, i) => {
     let c = col;
-    if (analysed && P.candleMode === "Elder Impulse" && SB) c = SB.elder[i] === 1 ? "#00a651" : SB.elder[i] === -1 ? "#e53935" : "#2196f3";
+    if (analysed && P.sil_on && P.sil_elderBars && SB) c = silElderColor(SB, i);
     const up = k.close >= k.open;
     return { time: k.time, open: k.open, high: k.high, low: k.low, close: k.close, color: up ? c : "rgba(255,255,255,0)", borderColor: c, wickColor: c };
   });
@@ -292,23 +240,22 @@ function compute() {
   X0 = useCall ? call : put;
   const ax = X0;
   POS = X0.map((k) => AT.get(k.time));
-  if (ax.length) { ST = supertrend(ax, P.stFactor, P.stAtrPeriod); R = renko(ax); SB = silambam(ax); } else { ST = R = SB = null; }
+  if (ax.length) { ST = supertrend(ax, P.stFactor, P.stAtrPeriod); R = renko(ax); SB = silambamCalc(ax, P); } else { ST = R = SB = null; }
   callS.setData(styled(call, P.callCol, useCall)); putS.setData(styled(put, P.putCol, !useCall));
-  const line = (arr, ok) => ax.map((k, i) => (ok && arr && !isNaN(arr[i]) ? { time: k.time, value: arr[i] } : { time: k.time }));
   stS.setData(ax.map((k, i) => (P.showST && ST && i >= P.stAtrPeriod ? { time: k.time, value: ST.line[i], color: ST.dir[i] < 0 ? P.stUpCol : P.stDnCol } : { time: k.time })));
-  gannS.setData(ax.map((k, i) => (P.showGann && SB && !isNaN(SB.gann[i]) ? { time: k.time, value: SB.gann[i], color: SB.gdir[i] === 1 ? "#00897b" : "#c62828" } : { time: k.time })));
-  upS.setData(line(SB && SB.upB, P.showBands)); loS.setData(line(SB && SB.loB, P.showBands)); midS.setData(line(SB && SB.mid, P.showBands));
+  silambamApply(SS, ax, SB, P);
   // markers: SuperTrend Buy/Sell + Silambam BUY/SELL on the analysed leg
   const m = [];
   if (ST && P.showSTSignals) for (let i = Math.max(1, P.stAtrPeriod); i < ax.length; i++) {
     if (ST.dir[i] < 0 && ST.dir[i - 1] > 0) m.push({ time: ax[i].time, position: "belowBar", color: P.stUpCol, shape: "arrowUp", text: "ST Buy" });
     if (ST.dir[i] > 0 && ST.dir[i - 1] < 0) m.push({ time: ax[i].time, position: "aboveBar", color: P.stDnCol, shape: "arrowDown", text: "ST Sell" });
   }
-  if (SB && P.showSig) SB.signals.forEach((s) => m.push({ time: ax[s.i].time, position: s.type === "BUY" ? "belowBar" : "aboveBar",
-    color: s.type === "BUY" ? "#00a651" : "#d50000", shape: s.type === "BUY" ? "arrowUp" : "arrowDown", text: s.type }));
+  if (SB && P.sil_on && P.sil_signals) SB.signals.forEach((s) => m.push({ time: ax[s.i].time, position: s.type === "BUY" ? "belowBar" : "aboveBar",
+    color: s.type === "BUY" ? "#00e676" : "#d50000", shape: s.type === "BUY" ? "arrowUp" : "arrowDown", text: s.type, size: 2 }));
   m.sort((a, b) => a.time - b.time);
   (useCall ? marksCall : marksPut).setMarkers(m); (useCall ? marksPut : marksCall).setMarkers([]);
-  tables(); checkAlert();
+  tables();
+  if (P.sil_on && P.sil_alerts && SB) silambamAlert(SB, ax, `${P.applyTo} ${ax.length ? ax.at(-1).strike : ""}`);
 }
 
 // ---- overlay: Renko bricks, Fib, CPR, next CPR, trend background (on the analysed leg)
@@ -326,24 +273,7 @@ function render() {
   ctx.save(); ctx.beginPath(); ctx.rect(0, 0, W, H); ctx.clip(); ctx.font = "11px Arial";
   if (P.showST && P.showSTBg && ST) for (let i = P.stAtrPeriod; i <= last; i++) {
     const x = X(L(i)); if (x == null) continue; ctx.fillStyle = hexA(ST.dir[i] < 0 ? P.stUpCol : P.stDnCol, 92); ctx.fillRect(x - half, 0, half * 2 + .5, H); }
-  // Silambam CPR (band between TC and BC) + pivot + S1 / R1 for each block
-  if (P.showCPR && SB) for (const c of SB.cpr) {
-    const xa = X(L(c.i0)) - half, xb = X(L(c.i1)) + half; if (xa == null || xb == null || xb < 0 || xa > W) continue;
-    ctx.fillStyle = "rgba(33,150,243,.12)"; ctx.fillRect(xa, Y(c.tc), xb - xa, Y(c.bc) - Y(c.tc));
-    for (const [v, col, dash] of [[c.tc, "#1e88e5", []], [c.pv, "#6a1b9a", [3, 3]], [c.bc, "#1e88e5", []], [c.r1, "#c62828", [6, 3]], [c.s1, "#2e7d32", [6, 3]]]) {
-      ctx.strokeStyle = col; ctx.lineWidth = 1; ctx.setLineDash(dash); ctx.beginPath(); ctx.moveTo(xa, Y(v)); ctx.lineTo(xb, Y(v)); ctx.stroke(); }
-    ctx.setLineDash([]);
-  }
-  if (P.showNextCPR && SB && SB.next) {
-    const n = SB.next, blk = Math.max(1, Math.round(P.sessMin / Number(document.getElementById("interval").value)));
-    const xa = X(L(last) + 1) - half, xb = X(L(last) + blk) + half;
-    if (xa != null && xb != null) {
-      ctx.fillStyle = "rgba(255,193,7,.15)"; ctx.fillRect(xa, Y(n.tc), xb - xa, Y(n.bc) - Y(n.tc));
-      for (const [v, name, col] of [[n.r1, "Next R1", "#c62828"], [n.tc, "Next TC", "#ef6c00"], [n.pv, "Next Pivot", "#6a1b9a"], [n.bc, "Next BC", "#ef6c00"], [n.s1, "Next S1", "#2e7d32"]]) {
-        ctx.strokeStyle = col; ctx.setLineDash([4, 3]); ctx.beginPath(); ctx.moveTo(xa, Y(v)); ctx.lineTo(xb, Y(v)); ctx.stroke(); tag(xb + 4, Y(v), `${name} ${f2(v)}`, col); }
-      ctx.setLineDash([]);
-    }
-  }
+  silambamFills(ctx, SB, ax.length, (i) => X(L(i)), Y, P, W);
   // Renko bricks + labels + Fib
   if (P.showRenko && R) {
     const b = R.bricks, st = Math.max(0, b.length - P.numBricks);
@@ -384,26 +314,17 @@ function tables() {
   tri.innerHTML = P.showTbl && D && D.days.length ? `<table><tr><th>Day</th><th>ATM K</th><th>Common</th><th style="color:${P.callCol}">CALL</th><th style="color:${P.putCol}">PUT</th></tr>` +
     D.days.map((d) => `<tr><th>${d.date.slice(5)}</th><td>${d.K}</td><td>${d.common}</td><td>${d.callK} CE</td><td>${d.putK} PE</td></tr>`).join("") + "</table>" : "";
   if (!P.showRTable || !R || !X0.length) { rt.innerHTML = ""; return; }
-  const lb = R.bricks.at(-1), last = X0.at(-1), sg = SB && SB.signals.at(-1), n = SB && SB.next;
+  const lb = R.bricks.at(-1), last = X0.at(-1), sg = SB && SB.signals.at(-1);
   rt.innerHTML = `<table><tr><th colspan="2">${P.applyTo} leg - Renko / Silambam</th></tr>
    <tr><th>Last price</th><td>${f2(last.close)}</td></tr><tr><th>Brick size</th><td>${f2(R.brick)}</td></tr>
    <tr><th>Renko direction</th><td>${lb ? (lb.d === 1 ? "UP" : "DOWN") : "-"}</td></tr>
    <tr><th>SuperTrend</th><td>${ST ? (ST.dir.at(-1) < 0 ? "UP " : "DOWN ") + f2(ST.line.at(-1)) : "-"}</td></tr>
-   <tr><th>Gann HiLo</th><td>${SB ? (SB.gdir.at(-1) === 1 ? "UP " : SB.gdir.at(-1) === -1 ? "DOWN " : "") + f2(SB.gann.at(-1)) : "-"}</td></tr>
-   ${n ? `<tr><th>Next CPR (TC / BC)</th><td>${f2(n.tc)} / ${f2(n.bc)}</td></tr>` : ""}
+   <tr><th>Gann HiLo</th><td>${SB ? (SB.hlv.at(-1) === -1 ? "RED " : "GREEN ") + f2(SB.hilo.at(-1)) : "-"}</td></tr>
+   <tr><th>CPR Pivot / TC / BC</th><td>${SB ? f2(SB.pivot.at(-1)) + " / " + f2(SB.tc.at(-1)) + " / " + f2(SB.bc.at(-1)) : "-"}</td></tr>
+   <tr><th>R1 / S1</th><td>${SB ? f2(SB.r1.at(-1)) + " / " + f2(SB.s1.at(-1)) : "-"}</td></tr>
+   <tr><th>Elder Impulse</th><td>${SB ? (SB.bulls.at(-1) ? "BULLS" : SB.bears.at(-1) ? "BEARS" : "NEUTRAL") : "-"}</td></tr>
    <tr><th>Last signal</th><td>${sg ? sg.type + " @ " + ISTt.format(new Date(X0[sg.i].time * 1000)) : "-"}</td></tr></table>`;
 }
-// alert when a BUY / SELL appears on the newest candle
-function checkAlert() {
-  if (!P.alerts || !SB || !SB.signals.length || !X0.length) return;
-  const s = SB.signals.at(-1); if (s.i !== X0.length - 1) return;
-  const key = `${P.applyTo}|${X0[s.i].time}|${s.type}`; if (key === alerted) return; alerted = key;
-  const txt = `${s.type} ALERT - ${P.applyTo} ${X0[s.i].strike} at ${f2(X0[s.i].close)}`;
-  const bar = document.getElementById("alertbar"); bar.style.display = "block"; bar.style.background = s.type === "BUY" ? "#00a651" : "#d50000"; bar.textContent = txt + " (" + ISTt.format(new Date()) + ")";
-  try { if (window.Notification && Notification.permission === "granted") new Notification(txt); } catch {}
-  try { const a = new AudioContext(), o = a.createOscillator(); o.connect(a.destination); o.frequency.value = s.type === "BUY" ? 880 : 440; o.start(); o.stop(a.currentTime + 0.4); } catch {}
-}
-
 // legend under the mouse
 const legend = document.getElementById("legend");
 function showLegend(t) {

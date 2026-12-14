@@ -46,6 +46,7 @@
  <a href="/logout" style="margin-left:auto">Log out</a></nav>
 {% if demo %}<div class="demo">Broker not connected: candles come from the NSE website backup (today only, if allowed in Broker settings). Connect a broker for full history.</div>{% endif %}
 <div class="bar"><span id="src" class="src">Loading...</span><span id="info"></span></div>
+<div id="alertbar" style="display:none;margin:0 20px 8px;padding:8px 12px;border-radius:4px;font-weight:bold;color:#fff"></div>
 
 <div class="main">
  <div style="flex:1 1 auto;min-width:0">
@@ -57,6 +58,8 @@
  <div class="side" id="side">
   <h3>Indicator</h3>
   <div class="row"><label for="on">Renko Levels Fib ST</label><input type="checkbox" data-k="on" id="on"></div>
+
+  <div id="silpanel"></div>
 
   <h3>Renko</h3>
   <div class="row"><label>Brick Size Mode</label><select data-k="brickMode"><option>ATR</option><option>Fixed</option><option>Percent</option></select></div>
@@ -130,10 +133,13 @@
 
 <script src="/vendor/lightweight-charts.js"></script>
 <script>
+{% include "_silambam.njk" %}
+document.getElementById("silpanel").innerHTML = SIL_PANEL;
 // =====================================================================
 // 1) INDICATOR INPUTS - defaults are the same as the Pine script
 // =====================================================================
 const DEFAULTS = {
+  ...SIL_DEFAULTS,
   on: true,
   brickMode: "ATR", atrLen: 14, atrMult: 1.0, fixedSize: 1.0, pctSize: 0.5,
   bullCol: "#26a69a", bearCol: "#ef5350", showFill: true, fillTrans: 80, showLabels: true, numBricks: 50,
@@ -162,6 +168,7 @@ document.querySelectorAll("[data-k]").forEach((el) => el.addEventListener("chang
   const k = el.dataset.k;
   P[k] = el.type === "checkbox" ? el.checked : el.type === "number" ? Number(el.value) : el.value;
   saveInputs();
+  if (k === "sil_alerts" && P.sil_alerts && window.Notification && Notification.permission === "default") Notification.requestPermission();
   if (k === "s_expiry" || (k === "s_on" && P.s_on)) loadSyn(); else { compute(); computeSyn(); render(); }
 }));
 function resetInputs() { P = { ...DEFAULTS }; saveInputs(); fillInputs(); compute(); loadSyn(); }
@@ -251,6 +258,8 @@ const candleS = chart.addSeries(LC.CandlestickSeries, { upColor: "#26a69a", down
   wickUpColor: "#26a69a", wickDownColor: "#ef5350" });
 const stS = chart.addSeries(LC.LineSeries, { lineWidth: 2, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
 const markers = LC.createSeriesMarkers(candleS, []);
+const SS = silambamSeries(chart, LC);
+let SB = null;
 
 let CANDLES = [], R = null, ST = null, lastKey = "";
 const f2 = (v) => (v == null || isNaN(v) ? "-" : Number(v).toFixed(2));
@@ -269,7 +278,18 @@ function compute() {
     if (ST.dir[i] < 0 && ST.dir[i - 1] > 0) m.push({ time: CANDLES[i].time, position: "belowBar", color: P.stUpCol, shape: "arrowUp", text: "Buy" });
     if (ST.dir[i] > 0 && ST.dir[i - 1] < 0) m.push({ time: CANDLES[i].time, position: "aboveBar", color: P.stDnCol, shape: "arrowDown", text: "Sell" });
   }
+  // SILAMBAM on the index candles (Elder Impulse colours, CPR, Gann HiLo, bands, BUY / SELL)
+  SB = P.sil_on ? silambamCalc(CANDLES, P) : null;
+  silambamApply(SS, CANDLES, SB, P);
+  const vr = chart.timeScale().getVisibleLogicalRange();
+  candleS.setData(CANDLES.map((k, i) => (SB && P.sil_elderBars
+    ? { ...k, color: silElderColor(SB, i), borderColor: silElderColor(SB, i), wickColor: silElderColor(SB, i) } : k)));
+  if (vr) chart.timeScale().setVisibleLogicalRange(vr);
+  if (SB && P.sil_signals) SB.signals.forEach((s) => m.push({ time: CANDLES[s.i].time, position: s.type === "BUY" ? "belowBar" : "aboveBar",
+    color: s.type === "BUY" ? "#00e676" : "#d50000", shape: s.type === "BUY" ? "arrowUp" : "arrowDown", text: s.type, size: 2 }));
+  m.sort((a, b) => a.time - b.time);
   markers.setMarkers(m);
+  if (SB && P.sil_alerts) silambamAlert(SB, CANDLES, document.getElementById("symbol").selectedOptions[0].text);
 }
 
 
@@ -421,6 +441,7 @@ function render() {
   const X = (i) => ts.logicalToCoordinate(i), Y = (p) => candleS.priceToCoordinate(p);
   const last = CANDLES.length - 1, half = Math.max(1, (X(1) - X(0)) / 2);
   ctx.save(); ctx.beginPath(); ctx.rect(0, 0, W, H); ctx.clip();
+  silambamFills(ctx, SB, CANDLES.length, X, Y, P, W);
 
   if (P.on && R) {
   // background shade by SuperTrend direction
