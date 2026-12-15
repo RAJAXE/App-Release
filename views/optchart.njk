@@ -71,7 +71,10 @@
   <div class="row"><label>Put candles</label><input type="color" data-k="putCol"></div>
   <div class="row"><label>Show triangle table (top right)</label><input type="checkbox" data-k="showTbl"></div>
   <div class="row"><label>Previous day High / Low / Close lines</label><input type="checkbox" data-k="showPrev"></div>
-  <div class="row"><label>Labels on previous day lines</label><input type="checkbox" data-k="showPrevLbl"></div>
+  <div class="row"><label>Average lines (CE + PE) High / Low / Mid</label><input type="checkbox" data-k="showAvg"></div>
+  <div class="row"><label>Avg High / Low / Mid colours</label><span><input type="color" data-k="avgHighCol"> <input type="color" data-k="avgLowCol"> <input type="color" data-k="avgMidCol"></span></div>
+  <div class="row"><label>Labels on these lines</label><input type="checkbox" data-k="showPrevLbl"></div>
+  <div class="row"><label>Labels on past days too</label><input type="checkbox" data-k="pastLbl"></div>
 
   <h3>Renko</h3>
   <div class="row"><label>Show Renko levels</label><input type="checkbox" data-k="showRenko"></div>
@@ -129,7 +132,8 @@ document.getElementById("silpanel").innerHTML = SIL_PANEL;
 // =====================================================================
 const DEFAULTS = {
   gap: 0, mode: "Triangle", atmIn: 0, nScan: 2, daysBack: 3, applyTo: "Call",
-  callCol: "#2962ff", putCol: "#ff9800", showTbl: true, showPrev: true, showPrevLbl: true,
+  callCol: "#2962ff", putCol: "#ff9800", showTbl: true, showPrev: true, showPrevLbl: true, pastLbl: false,
+  showAvg: true, avgHighCol: "#00897b", avgLowCol: "#d81b60", avgMidCol: "#6a1b9a",
   showRenko: true, brickMode: "ATR", atrLen: 14, atrMult: 1.0, fixedSize: 5.0, pctSize: 0.5,
   bullCol: "#26a69a", bearCol: "#ef5350", showFill: true, fillTrans: 80, showRLabel: true, numBricks: 50, showRTable: true,
   showFib: true, fibA: 44.0, fibB: 50.0, fibC: 66.0, fibLineTrans: 35, fibZoneTrans: 88, showFibZone: true, fibLineWidth: 1, showFibLabels: true,
@@ -275,6 +279,13 @@ function compute() {
 // ---- overlay: Renko bricks, Fib, CPR, next CPR, trend background (on the analysed leg)
 const ov = document.getElementById("overlay"), ctx = ov.getContext("2d"), TAGS = [];
 const tag = (x, y, text, col) => { if (y != null) TAGS.push({ x, y, text, col }); };
+/** Average levels of a day from the previous day's CALL and PUT High / Low. */
+function avgLevels(d) {
+  const c = d.callPrev, p = d.putPrev;
+  if (!c || !p || c.high == null || p.high == null || c.low == null || p.low == null) return null;
+  const high = (c.high + p.high) / 2, low = (c.low + p.low) / 2;
+  return { high, low, mid: (high + low) / 2 };
+}
 function render() {
   const ts = chart.timeScale(), W = ts.width(), H = chartEl.clientHeight - ts.height(), dpr = window.devicePixelRatio || 1;
   if (ov.width !== Math.round(W * dpr) || ov.height !== Math.round(H * dpr)) { ov.width = Math.round(W * dpr); ov.height = Math.round(H * dpr); ov.style.width = W + "px"; ov.style.height = H + "px"; }
@@ -284,7 +295,7 @@ function render() {
   const last = ax.length - 1, half = Math.max(1, (X(1) - X(0)) / 2);
   // logical index of the analysed leg = its own position; the chart's logical index = position in the merged time list
   const L = (i) => (i <= last ? POS[i] : POS[last] + (i - last));
-  ctx.save(); ctx.beginPath(); ctx.rect(0, 0, W, H); ctx.clip(); ctx.font = "11px Arial";
+  ctx.save(); ctx.beginPath(); ctx.rect(0, 0, W, H); ctx.clip(); ctx.font = "bold 11px Arial";
   if (P.showST && P.showSTBg && ST) for (let i = P.stAtrPeriod; i <= last; i++) {
     const x = X(L(i)); if (x == null) continue; ctx.fillStyle = hexA(ST.dir[i] < 0 ? P.stUpCol : P.stDnCol, 92); ctx.fillRect(x - half, 0, half * 2 + .5, H); }
   silambamFills(ctx, SB, ax.length, (i) => X(L(i)), Y, P, W);
@@ -296,14 +307,22 @@ function render() {
       const first = TIMES.findIndex((t) => dayOfT(t) === d.date); if (first < 0) return;
       const xa = X(first) - slot / 2, xb = X(first + perDay - 1) + slot / 2;
       if (xa == null || xb == null || xb < 0 || xa > W) return;
-      for (const [pv, col, leg, strike] of [[d.callPrev, P.callCol, "CE", d.callK], [d.putPrev, P.putCol, "PE", d.putK]]) {
+      const lines = [];
+      for (const [pv, col, leg, strike] of [[d.callPrev, P.callCol, "CALL", d.callK], [d.putPrev, P.putCol, "PUT", d.putK]]) {
         if (!pv) continue;
-        for (const [v, name, dash, lw] of [[pv.high, "PDH", [6, 3], 1.5], [pv.low, "PDL", [6, 3], 1.5], [pv.close, "PDC", [2, 2], 2]]) {
-          const y = Y(v); if (v == null || y == null) continue;
-          ctx.strokeStyle = col; ctx.lineWidth = lw; ctx.setLineDash(dash);
-          ctx.beginPath(); ctx.moveTo(xa, y); ctx.lineTo(xb, y); ctx.stroke();
-          if (P.showPrevLbl && n === 0) tag(xb + 4, y, `${strike} ${leg} ${name} ${f2(v)}`, col);   // labels on the newest day
-        }
+        lines.push([pv.high, `${leg} ${strike} Prev High`, col, [6, 3], 1.5], [pv.low, `${leg} ${strike} Prev Low`, col, [6, 3], 1.5],
+                   [pv.close, `${leg} ${strike} Prev Close`, col, [2, 2], 2]);
+      }
+      // averages of CALL and PUT: highs, lows, and the middle of those two
+      const A = avgLevels(d);
+      if (A && P.showAvg) lines.push([A.high, "Avg High (CE High + PE High) / 2", P.avgHighCol, [], 2], [A.low, "Avg Low (CE Low + PE Low) / 2", P.avgLowCol, [], 2],
+                                     [A.mid, "Avg Mid (Avg High + Avg Low) / 2", P.avgMidCol, [], 2.5]);
+      for (const [v, name, col, dash, lw] of lines) {
+        const y = Y(v); if (v == null || y == null) continue;
+        ctx.strokeStyle = col; ctx.lineWidth = lw; ctx.setLineDash(dash);
+        ctx.beginPath(); ctx.moveTo(xa, y); ctx.lineTo(xb, y); ctx.stroke();
+        if (P.showPrevLbl && n === 0) tag(xb + 4, y, `${name}  ${f2(v)}`, col);       // labels on the newest day
+        else if (P.showPrevLbl && P.pastLbl) tag(xa + 2, y, `${name.split(" (")[0]} ${f2(v)}`, col);
       }
       ctx.setLineDash([]);
     });
@@ -338,6 +357,7 @@ function render() {
   for (const t of TAGS) { const y = Math.max(t.y, py + 16); py = y; const w = ctx.measureText(t.text).width + 8, x = Math.min(t.x, W - w - 2);
     ctx.fillStyle = "rgba(255,255,255,.9)"; ctx.fillRect(x, y - 8, w, 15); ctx.strokeStyle = t.col; ctx.lineWidth = 1; ctx.strokeRect(x, y - 8, w, 15);
     ctx.fillStyle = t.col; ctx.fillText(t.text, x + 4, y + 3); }
+  ctx.font = "11px Arial";
   TAGS.length = 0; ctx.restore();
 }
 (function loop() { try { render(); } catch (e) {} requestAnimationFrame(loop); })();
@@ -345,9 +365,9 @@ function render() {
 // tables: triangle (top right) and Renko (bottom right)
 function tables() {
   const tri = document.getElementById("tri"), rt = document.getElementById("rtab");
-  tri.innerHTML = P.showTbl && D && D.days.length ? `<table><tr><th>Day</th><th>ATM K</th><th>Common</th><th style="color:${P.callCol}">CALL</th><th style="color:${P.callCol}">prev H / L / C</th><th style="color:${P.putCol}">PUT</th><th style="color:${P.putCol}">prev H / L / C</th></tr>` +
+  tri.innerHTML = P.showTbl && D && D.days.length ? `<table><tr><th>Day</th><th>ATM K</th><th>Common</th><th style="color:${P.callCol}">CALL</th><th style="color:${P.callCol}">prev H / L / C</th><th style="color:${P.putCol}">PUT</th><th style="color:${P.putCol}">prev H / L / C</th><th>Avg High / Low / Mid</th></tr>` +
     D.days.map((d) => { const h = (x) => (x ? `${f2(x.high)} / ${f2(x.low)} / ${f2(x.close)}` : "-");
-      return `<tr><th>${d.date.slice(5)}</th><td>${d.K}</td><td>${d.common}</td><td>${d.callK} CE</td><td>${h(d.callPrev)}</td><td>${d.putK} PE</td><td>${h(d.putPrev)}</td></tr>`; }).join("") + "</table>" : "";
+      return `<tr><th>${d.date.slice(5)}</th><td>${d.K}</td><td>${d.common}</td><td>${d.callK} CE</td><td>${h(d.callPrev)}</td><td>${d.putK} PE</td><td>${h(d.putPrev)}</td><td>${(() => { const A = avgLevels(d); return A ? `${f2(A.high)} / ${f2(A.low)} / <b>${f2(A.mid)}</b>` : "-"; })()}</td></tr>`; }).join("") + "</table>" : "";
   if (!P.showRTable || !R || !X0.length) { rt.innerHTML = ""; return; }
   const lb = R.bricks.at(-1), last = X0.at(-1), sg = SB && SB.signals.at(-1);
   rt.innerHTML = `<table><tr><th colspan="2">${P.applyTo} leg - Renko / Silambam</th></tr>
