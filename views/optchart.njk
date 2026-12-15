@@ -73,6 +73,7 @@
   <div class="row"><label>Previous day High / Low / Close lines</label><input type="checkbox" data-k="showPrev"></div>
   <div class="row"><label>Average lines (CE + PE) High / Low / Mid</label><input type="checkbox" data-k="showAvg"></div>
   <div class="row"><label>Avg High / Low / Mid colours</label><span><input type="color" data-k="avgHighCol"> <input type="color" data-k="avgLowCol"> <input type="color" data-k="avgMidCol"></span></div>
+  <div class="row"><label>High Low BEP line</label><span><input type="checkbox" data-k="showHLBep"> <input type="color" data-k="hlBepCol"></span></div>
   <div class="row"><label>Labels on these lines</label><input type="checkbox" data-k="showPrevLbl"></div>
   <div class="row"><label>Labels on past days too</label><input type="checkbox" data-k="pastLbl"></div>
 
@@ -133,7 +134,7 @@ document.getElementById("silpanel").innerHTML = SIL_PANEL;
 const DEFAULTS = {
   gap: 0, mode: "Triangle", atmIn: 0, nScan: 2, daysBack: 3, applyTo: "Call",
   callCol: "#2962ff", putCol: "#ff9800", showTbl: true, showPrev: true, showPrevLbl: true, pastLbl: false,
-  showAvg: true, avgHighCol: "#00897b", avgLowCol: "#d81b60", avgMidCol: "#6a1b9a",
+  showAvg: true, avgHighCol: "#00897b", avgLowCol: "#d81b60", avgMidCol: "#6a1b9a", showHLBep: true, hlBepCol: "#e65100",
   showRenko: true, brickMode: "ATR", atrLen: 14, atrMult: 1.0, fixedSize: 5.0, pctSize: 0.5,
   bullCol: "#26a69a", bearCol: "#ef5350", showFill: true, fillTrans: 80, showRLabel: true, numBricks: 50, showRTable: true,
   showFib: true, fibA: 44.0, fibB: 50.0, fibC: 66.0, fibLineTrans: 35, fibZoneTrans: 88, showFibZone: true, fibLineWidth: 1, showFibLabels: true,
@@ -284,7 +285,9 @@ function avgLevels(d) {
   const c = d.callPrev, p = d.putPrev;
   if (!c || !p || c.high == null || p.high == null || c.low == null || p.low == null) return null;
   const high = (c.high + p.high) / 2, low = (c.low + p.low) / 2;
-  return { high, low, mid: (high + low) / 2 };
+  // High Low BEP = (higher of the two highs + lower of the two lows) / 2   (same as the "P High Low BEP" column)
+  const hlBep = (Math.max(c.high, p.high) + Math.min(c.low, p.low)) / 2;
+  return { high, low, mid: (high + low) / 2, hlBep };
 }
 function render() {
   const ts = chart.timeScale(), W = ts.width(), H = chartEl.clientHeight - ts.height(), dpr = window.devicePixelRatio || 1;
@@ -317,6 +320,7 @@ function render() {
       const A = avgLevels(d);
       if (A && P.showAvg) lines.push([A.high, "Avg High (CE High + PE High) / 2", P.avgHighCol, [], 2], [A.low, "Avg Low (CE Low + PE Low) / 2", P.avgLowCol, [], 2],
                                      [A.mid, "Avg Mid (Avg High + Avg Low) / 2", P.avgMidCol, [], 2.5]);
+      if (A && P.showHLBep) lines.push([A.hlBep, "High Low BEP (higher High + lower Low) / 2", P.hlBepCol, [10, 3, 2, 3], 3]);
       for (const [v, name, col, dash, lw] of lines) {
         const y = Y(v); if (v == null || y == null) continue;
         ctx.strokeStyle = col; ctx.lineWidth = lw; ctx.setLineDash(dash);
@@ -365,9 +369,9 @@ function render() {
 // tables: triangle (top right) and Renko (bottom right)
 function tables() {
   const tri = document.getElementById("tri"), rt = document.getElementById("rtab");
-  tri.innerHTML = P.showTbl && D && D.days.length ? `<table><tr><th>Day</th><th>ATM K</th><th>Common</th><th style="color:${P.callCol}">CALL</th><th style="color:${P.callCol}">prev H / L / C</th><th style="color:${P.putCol}">PUT</th><th style="color:${P.putCol}">prev H / L / C</th><th>Avg High / Low / Mid</th></tr>` +
+  tri.innerHTML = P.showTbl && D && D.days.length ? `<table><tr><th>Day</th><th>ATM K</th><th>Common</th><th style="color:${P.callCol}">CALL</th><th style="color:${P.callCol}">prev H / L / C</th><th style="color:${P.putCol}">PUT</th><th style="color:${P.putCol}">prev H / L / C</th><th>Avg High / Low / Mid</th><th>High Low BEP</th></tr>` +
     D.days.map((d) => { const h = (x) => (x ? `${f2(x.high)} / ${f2(x.low)} / ${f2(x.close)}` : "-");
-      return `<tr><th>${d.date.slice(5)}</th><td>${d.K}</td><td>${d.common}</td><td>${d.callK} CE</td><td>${h(d.callPrev)}</td><td>${d.putK} PE</td><td>${h(d.putPrev)}</td><td>${(() => { const A = avgLevels(d); return A ? `${f2(A.high)} / ${f2(A.low)} / <b>${f2(A.mid)}</b>` : "-"; })()}</td></tr>`; }).join("") + "</table>" : "";
+      return `<tr><th>${d.date.slice(5)}</th><td>${d.K}</td><td>${d.common}</td><td>${d.callK} CE</td><td>${h(d.callPrev)}</td><td>${d.putK} PE</td><td>${h(d.putPrev)}</td><td>${(() => { const A = avgLevels(d); return A ? `${f2(A.high)} / ${f2(A.low)} / <b>${f2(A.mid)}</b></td><td><b>${f2(A.hlBep)}</b>` : "-</td><td>-"; })()}</td></tr>`; }).join("") + "</table>" : "";
   if (!P.showRTable || !R || !X0.length) { rt.innerHTML = ""; return; }
   const lb = R.bricks.at(-1), last = X0.at(-1), sg = SB && SB.signals.at(-1);
   rt.innerHTML = `<table><tr><th colspan="2">${P.applyTo} leg - Renko / Silambam</th></tr>
