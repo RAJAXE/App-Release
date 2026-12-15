@@ -836,7 +836,9 @@ function triangleStrikes(prevDay, gap, mode, atmIn, nScan) {
   }
   if (K == null) return null;
   const common = mode === "Triangle" ? Math.ceil(((C + P) / 2) / gap) * gap : mode === "Wide range" ? Math.round((C + P) / gap) * gap : 0;
-  return { K, atmC: C, atmP: P, common, callK: K - common, putK: K + common };
+  // previous day's official High / Low / Close of the two contracts that will be charted
+  const hlc = (k, side) => { const r = by.get(k); return r && r[side] ? { high: r[side].high, low: r[side].low, close: r[side].close } : null; };
+  return { K, atmC: C, atmP: P, common, callK: K - common, putK: K + common, callPrev: hlc(K - common, "ce"), putPrev: hlc(K + common, "pe") };
 }
 
 const optMem = new Map();
