@@ -28,7 +28,8 @@
  button.sec{background:#1f3c88} button.del{background:#999}
  .note{font-size:12px;color:#555}
  textarea{width:100%;box-sizing:border-box;margin-top:6px}
-</style></head><body>
+</style>
+<link rel="stylesheet" href="/theme.css"></head><body>
 <header><h1>Paper Trade Ledger</h1>
  <button class="sec" onclick="load()">Refresh prices</button>
  <label style="font-size:13px"><input type="checkbox" id="auto" checked> auto-refresh every 30s</label>
@@ -60,7 +61,7 @@ function legsTable(t, prices, editable){
   return `<table><tr><th>Side</th><th>Type</th><th>Strike</th><th>Lots</th><th>Entry</th><th>${t.status==="open"?"Now":"Exit"}</th><th>Leg P&amp;L</th></tr>` +
    t.legs.map((l,i)=>{ const p = prices ? prices[i] : null;
      const lp = p==null ? null : (l.side==="BUY"?1:-1)*(p-l.premium)*l.lots*t.lot;
-     return `<tr><td style="color:${l.side==="BUY"?"#0b6b2b":"#b00020"};font-weight:bold">${l.side}</td><td>${l.type}</td><td>${l.strike}</td><td>${l.lots}</td>
+     return `<tr><td style="color:${l.side==="BUY"?"#0ecb81":"#f6465d"};font-weight:bold">${l.side}</td><td>${l.type}</td><td>${l.strike}</td><td>${l.lots}</td>
        <td>${fmt(l.premium)}</td><td>${editable?`<input id="x_${t.id}_${i}" type="number" step="0.05" value="${p??""}">`:fmt(p)}</td>
        <td class="${cls(lp)}">${fmt(lp)}</td></tr>`;}).join("") + `</table>`;
 }

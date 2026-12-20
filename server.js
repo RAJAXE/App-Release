@@ -1379,6 +1379,7 @@ app.post("/login", (req, res) => {
   res.setHeader("Set-Cookie", `oc_session=${makeSession()}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000${req.secure ? "; Secure" : ""}`);
   res.redirect("/");
 });
+app.get("/theme.css", (req, res) => res.sendFile(path.join(__dirname, "public", "theme.css")));   // site colours (no login needed)
 app.get("/logout", (req, res) => { res.setHeader("Set-Cookie", "oc_session=; Path=/; Max-Age=0"); res.redirect("/login"); });
 
 // ---- everything below needs a login ----

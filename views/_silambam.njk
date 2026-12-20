@@ -77,14 +77,14 @@ function silambamCalc(c, S) {
 function silambamSeries(chart, LC) {
   const L = (o) => chart.addSeries(LC.LineSeries, { priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, ...o });
   return {
-    pivot: L({ color: "#000000", lineWidth: 2 }), bc: L({ color: "#000000", lineWidth: 1 }), tc: L({ color: "#000000", lineWidth: 1 }),
-    s1: L({ color: "#9c27b0", lineWidth: 1 }), r1: L({ color: "#9c27b0", lineWidth: 1 }),
+    pivot: L({ color: "#eaecef", lineWidth: 2 }), bc: L({ color: "#eaecef", lineWidth: 1 }), tc: L({ color: "#eaecef", lineWidth: 1 }),
+    s1: L({ color: "#b67cff", lineWidth: 1 }), r1: L({ color: "#b67cff", lineWidth: 1 }),
     close: L({ color: "#4caf50", lineWidth: 1 }),
     tPiv: L({ color: "#ff9800", lineWidth: 2, lineStyle: 2 }), tBC: L({ color: "#f44336", lineWidth: 1, lineStyle: 2 }), tTC: L({ color: "#4caf50", lineWidth: 1, lineStyle: 2 }),
     hilo: L({ lineWidth: 2 }),
     up1: L({ color: "#2196f3", lineWidth: 3 }), lo1: L({ color: "#2196f3", lineWidth: 3 }),
-    up15: L({ color: "#880e4f", lineWidth: 1 }), lo15: L({ color: "#880e4f", lineWidth: 1 }),
-    up3: L({ color: "#000000", lineWidth: 1 }), lo3: L({ color: "#000000", lineWidth: 1 }),
+    up15: L({ color: "#d81b60", lineWidth: 1 }), lo15: L({ color: "#d81b60", lineWidth: 1 }),
+    up3: L({ color: "#929aa5", lineWidth: 1 }), lo3: L({ color: "#929aa5", lineWidth: 1 }),
   };
 }
 /** Feed (or clear) the Silambam lines. */
@@ -112,7 +112,7 @@ function silambamFills(ctx, r, n, X, Y, S, W) {
       ctx.beginPath(); ctx.moveTo(x0, Y(a[i - 1])); ctx.lineTo(x1, Y(a[i])); ctx.lineTo(x1, Y(b[i])); ctx.lineTo(x0, Y(b[i - 1])); ctx.closePath(); ctx.fill();
     }
   };
-  area(r.up3, r.lo3, "rgba(33,150,243,.15)"); area(r.up15, r.lo15, "rgba(33,150,243,.15)"); area(r.up1, r.lo1, "rgba(0,0,0,.10)");
+  area(r.up3, r.lo3, "rgba(33,150,243,.08)"); area(r.up15, r.lo15, "rgba(33,150,243,.08)"); area(r.up1, r.lo1, "rgba(255,255,255,.06)");
 }
 /** Silambam settings rows for the side panel. */
 const SIL_PANEL = `

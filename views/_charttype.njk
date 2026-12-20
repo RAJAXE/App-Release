@@ -22,8 +22,8 @@ const displayed = (type, list) => (type === "Heikin Ashi" ? heikinAshi(list) : l
 /** Make the price series for a chart type. */
 function makePriceSeries(chart, LC, type, col) {
   const up = col ? col.up : "#26a69a", dn = col ? col.down : "#ef5350";
-  if (type === "Line") return chart.addSeries(LC.LineSeries, { color: col ? col.up : "#1f3c88", lineWidth: 2 });
-  if (type === "Area") return chart.addSeries(LC.AreaSeries, { lineColor: col ? col.up : "#1f3c88", topColor: "rgba(31,60,136,.30)", bottomColor: "rgba(31,60,136,.02)", lineWidth: 2 });
+  if (type === "Line") return chart.addSeries(LC.LineSeries, { color: col ? col.up : "#fcd535", lineWidth: 2 });
+  if (type === "Area") return chart.addSeries(LC.AreaSeries, { lineColor: col ? col.up : "#fcd535", topColor: "rgba(252,213,53,.25)", bottomColor: "rgba(252,213,53,.02)", lineWidth: 2 });
   if (type === "Bars") return chart.addSeries(LC.BarSeries, { upColor: up, downColor: dn, thinBars: false });
   return chart.addSeries(LC.CandlestickSeries, { upColor: up, downColor: dn, borderUpColor: up, borderDownColor: dn, wickUpColor: up, wickDownColor: dn, borderVisible: true });
 }

@@ -32,7 +32,8 @@
  .synbox th{background:#e9eef6;text-align:left}
  .demo{background:#fff3cd;color:#7a5a00;padding:6px 20px;font-size:13px}
  @media(max-width:900px){.main{flex-direction:column}.side{flex:none;max-height:none}}
-</style></head><body>
+</style>
+<link rel="stylesheet" href="/theme.css"></head><body>
 <header>
  <h1>Charting</h1>
  <label>Symbol <select id="symbol">{% for k, name in symbols %}<option value="{{k}}" {% if k==default %}selected{% endif %}>{{name}}</option>{% endfor %}</select></label>
@@ -248,11 +249,11 @@ const ISTt = new Intl.DateTimeFormat("en-IN", { timeZone: "Asia/Kolkata", hour: 
 const chartEl = document.getElementById("chart");
 const chart = LC.createChart(chartEl, {
   autoSize: true,
-  layout: { background: { color: "#ffffff" }, textColor: "#333" },
-  grid: { vertLines: { color: "#f0f2f5" }, horzLines: { color: "#f0f2f5" } },
+  layout: { background: { color: "#161a1e" }, textColor: "#929aa5" },
+  grid: { vertLines: { color: "#1f252c" }, horzLines: { color: "#1f252c" } },
   crosshair: { mode: LC.CrosshairMode.Normal },
-  rightPriceScale: { borderColor: "#d0d6e0" },
-  timeScale: { borderColor: "#d0d6e0", timeVisible: true, secondsVisible: false, rightOffset: 18,
+  rightPriceScale: { borderColor: "#2b3139" },
+  timeScale: { borderColor: "#2b3139", timeVisible: true, secondsVisible: false, rightOffset: 18,
                tickMarkFormatter: (t, type) => (type <= 2 ? ISTd.format(new Date(t * 1000)) : ISTt.format(new Date(t * 1000))) },
   localization: { timeFormatter: (t) => IST.format(new Date(t * 1000)) },
 });
@@ -296,7 +297,7 @@ function compute() {
   SB = P.sil_on ? silambamCalc(DISP, P) : null;
   silambamApply(SS, DISP, SB, P);
   const vr = chart.timeScale().getVisibleLogicalRange();
-  candleS.setData(priceData(CTYPE, DISP, SB && P.sil_elderBars ? (i) => silElderColor(SB, i) : null, "#26a69a", "#ef5350"));
+  candleS.setData(priceData(CTYPE, DISP, SB && P.sil_elderBars ? (i) => silElderColor(SB, i) : null, "#0ecb81", "#f6465d"));
   if (vr) chart.timeScale().setVisibleLogicalRange(vr);
   if (SB && P.sil_signals) SB.signals.forEach((s) => m.push({ time: CANDLES[s.i].time, position: s.type === "BUY" ? "belowBar" : "aboveBar",
     color: s.type === "BUY" ? "#00e676" : "#d50000", shape: s.type === "BUY" ? "arrowUp" : "arrowDown", text: s.type, size: 2 }));
@@ -377,7 +378,7 @@ function computeSyn() {
   });
   const n = SYN[0];
   if (!P.s_showTbl || !n) { box.innerHTML = ""; return; }
-  const row = (name, v, extra = "") => v == null ? "" : `<tr><th>${name}</th><td><b>${f2(v)}</b></td><td style="text-align:left;color:#666">${extra}</td></tr>`;
+  const row = (name, v, extra = "") => v == null ? "" : `<tr><th>${name}</th><td><b>${f2(v)}</b></td><td style="text-align:left;color:#929aa5">${extra}</td></tr>`;
   box.innerHTML = `<b>Nifty Synthetic Levels</b> for <b>${n.on}</b> (from ${n.from} official closes, expiry ${SYNRAW.expiry})
    <table>${row("ATM strike (K)", n.K, `Call ${f2(n.C)} / Put ${f2(n.P)}`)}${row("Synthetic Future", n.sf)}
    ${row("Synthetic Future HIGH", n.sfh)}${row("Synthetic Future LOW", n.sfl)}
@@ -429,7 +430,7 @@ function drawSyn(X, Y, W, H) {
         if (x == null) continue;
         x = Math.min(x, W - w - 2);                                   // keep the label inside the chart
         const yy = P.s_lblPos === "Above line" ? lb.y - 3 : lb.y + fs + 1;
-        if (P.s_lblBg) { ctx.fillStyle = "rgba(255,255,255,.9)"; ctx.fillRect(x - 3, yy - fs, w, fs + 4); ctx.strokeStyle = lb.col; ctx.lineWidth = 1; ctx.strokeRect(x - 3, yy - fs, w, fs + 4); }
+        if (P.s_lblBg) { ctx.fillStyle = "rgba(30,35,41,.92)"; ctx.fillRect(x - 3, yy - fs, w, fs + 4); ctx.strokeStyle = lb.col; ctx.lineWidth = 1; ctx.strokeRect(x - 3, yy - fs, w, fs + 4); }
         ctx.fillStyle = lb.col; ctx.fillText(lb.text, x, yy);
         ctx.strokeStyle = lb.col; ctx.lineWidth = 1; ctx.setLineDash([1, 2]);       // thin link from line end to label
         ctx.beginPath(); ctx.moveTo(xb, lb.y); ctx.lineTo(x - 3, lb.y); ctx.stroke(); ctx.setLineDash([]);
@@ -515,7 +516,7 @@ function render() {
 const TAGS = [];
 function tag(x, y, text, col) { if (y != null) TAGS.push({ x, y, text, col }); }
 function drawTag(x, y, w, text, col) {
-  ctx.fillStyle = "rgba(255,255,255,.9)"; ctx.fillRect(x, y - 8, w, 16);
+  ctx.fillStyle = "rgba(30,35,41,.92)"; ctx.fillRect(x, y - 8, w, 16);
   ctx.strokeStyle = col; ctx.lineWidth = 1; ctx.strokeRect(x, y - 8, w, 16);
   ctx.fillStyle = col; ctx.fillText(text, x + 4, y + 4);
 }
@@ -526,7 +527,7 @@ function drawTag(x, y, w, text, col) {
 const legend = document.getElementById("legend");
 function showLegend(k) {
   if (!k) { legend.textContent = ""; return; }
-  const ch = k.close - k.open, col = ch >= 0 ? "#0b6b2b" : "#b00020";
+  const ch = k.close - k.open, col = ch >= 0 ? "#0ecb81" : "#f6465d";
   legend.innerHTML = `<b>${document.getElementById("symbol").selectedOptions[0].text}</b> &nbsp; ${IST.format(new Date(k.time * 1000))} &nbsp;
     O <b>${f2(k.open)}</b> H <b>${f2(k.high)}</b> L <b>${f2(k.low)}</b> C <b style="color:${col}">${f2(k.close)}</b>
     <span style="color:${col}">(${ch >= 0 ? "+" : ""}${f2(ch)})</span>` +

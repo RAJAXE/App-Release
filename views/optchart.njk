@@ -32,7 +32,8 @@
  .note{font-size:11px;color:#666;margin-top:8px}
  .demo{background:#fff3cd;color:#7a5a00;padding:6px 20px;font-size:13px}
  @media(max-width:900px){.main{flex-direction:column}.side{flex:none;max-height:none}}
-</style></head><body>
+</style>
+<link rel="stylesheet" href="/theme.css"></head><body>
 <header>
  <h1>Option Charts</h1>
  <label>Index <select id="index">{% for i in indices %}<option {% if i==default %}selected{% endif %}>{{i}}</option>{% endfor %}</select></label>
@@ -133,7 +134,7 @@ document.getElementById("silpanel").innerHTML = SIL_PANEL;
 // =====================================================================
 const DEFAULTS = {
   gap: 0, mode: "Triangle", atmIn: 0, nScan: 2, daysBack: 3, applyTo: "Call",
-  callCol: "#2962ff", putCol: "#ff9800", showTbl: true, showPrev: true, showPrevLbl: true, pastLbl: false,
+  callCol: "#3b82f6", putCol: "#ff9800", showTbl: true, showPrev: true, showPrevLbl: true, pastLbl: false,
   showAvg: true, avgHighCol: "#00897b", avgLowCol: "#d81b60", avgMidCol: "#6a1b9a", showHLBep: true, hlBepCol: "#e65100",
   showRenko: true, brickMode: "ATR", atrLen: 14, atrMult: 1.0, fixedSize: 5.0, pctSize: 0.5,
   bullCol: "#26a69a", bearCol: "#ef5350", showFill: true, fillTrans: 80, showRLabel: true, numBricks: 50, showRTable: true,
@@ -218,8 +219,8 @@ const ISTd = new Intl.DateTimeFormat("en-IN", { timeZone: "Asia/Kolkata", day: "
 const ISTt = new Intl.DateTimeFormat("en-IN", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit", hour12: false });
 const chartEl = document.getElementById("chart");
 const chart = LC.createChart(chartEl, {
-  autoSize: true, layout: { background: { color: "#ffffff" }, textColor: "#333" },
-  grid: { vertLines: { color: "#f0f2f5" }, horzLines: { color: "#f0f2f5" } }, crosshair: { mode: LC.CrosshairMode.Normal },
+  autoSize: true, layout: { background: { color: "#161a1e" }, textColor: "#929aa5" },
+  grid: { vertLines: { color: "#1f252c" }, horzLines: { color: "#1f252c" } }, crosshair: { mode: LC.CrosshairMode.Normal },
   timeScale: { timeVisible: true, rightOffset: 18, tickMarkFormatter: (t, type) => (type <= 2 ? ISTd.format(new Date(t * 1000)) : ISTt.format(new Date(t * 1000))) },
   localization: { timeFormatter: (t) => IST.format(new Date(t * 1000)) },
 });
@@ -359,7 +360,7 @@ function render() {
   // labels, stacked so they never overlap
   TAGS.sort((a, b) => a.y - b.y); let py = -1e9;
   for (const t of TAGS) { const y = Math.max(t.y, py + 16); py = y; const w = ctx.measureText(t.text).width + 8, x = Math.min(t.x, W - w - 2);
-    ctx.fillStyle = "rgba(255,255,255,.9)"; ctx.fillRect(x, y - 8, w, 15); ctx.strokeStyle = t.col; ctx.lineWidth = 1; ctx.strokeRect(x, y - 8, w, 15);
+    ctx.fillStyle = "rgba(30,35,41,.92)"; ctx.fillRect(x, y - 8, w, 15); ctx.strokeStyle = t.col; ctx.lineWidth = 1; ctx.strokeRect(x, y - 8, w, 15);
     ctx.fillStyle = t.col; ctx.fillText(t.text, x + 4, y + 3); }
   ctx.font = "11px Arial";
   TAGS.length = 0; ctx.restore();

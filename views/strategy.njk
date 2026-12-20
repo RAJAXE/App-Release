@@ -25,7 +25,8 @@
  .note{font-size:12px;color:#555;margin-top:8px}
  canvas{width:100%;height:420px;display:block}
  .demo{background:#fff3cd;color:#7a5a00;padding:6px 20px;font-size:13px}
-</style></head><body>
+</style>
+<link rel="stylesheet" href="/theme.css"></head><body>
 <header>
  <h1>Strategy Payoff</h1>
  <label>Index <select id="index">{% for i in indices %}<option {% if i==default %}selected{% endif %}>{{i}}</option>{% endfor %}</select></label>
@@ -57,7 +58,7 @@
   <div style="margin-top:12px;border-top:1px solid #dde2ea;padding-top:10px">
    <b style="font-size:13px">Paper trade</b>
    <textarea id="pnote" rows="2" style="width:100%;box-sizing:border-box;margin-top:4px" placeholder="Why are you taking this trade? (entry reason - the ledger reviews it)"></textarea>
-   <button onclick="takePaper()" style="margin-top:6px;background:#0b6b2b">Take as paper trade</button>
+   <button onclick="takePaper()" style="margin-top:6px;background:#0ecb81">Take as paper trade</button>
    <span id="pmsg" class="note"></span>
   </div>
   <div class="note">Premium is filled from the loaded prices when you pick a strike; you can type your own (e.g. your actual fill price).
@@ -134,7 +135,7 @@ function strikeOptions(sel){
 }
 function render(){
   document.getElementById("legs").innerHTML = legs.map((l,i)=>`<tr>
-    <td><select onchange="legs[${i}].side=this.value;draw()" style="color:${l.side==="BUY"?"#0b6b2b":"#b00020"};font-weight:bold">
+    <td><select onchange="legs[${i}].side=this.value;draw()" style="color:${l.side==="BUY"?"#0ecb81":"#f6465d"};font-weight:bold">
         <option ${l.side==="BUY"?"selected":""}>BUY</option><option ${l.side==="SELL"?"selected":""}>SELL</option></select></td>
     <td><select onchange="legs[${i}].type=this.value;legs[${i}].premium=priceOf(this.value,legs[${i}].strike)??legs[${i}].premium;render()">
         <option ${l.type==="CE"?"selected":""}>CE</option><option ${l.type==="PE"?"selected":""}>PE</option></select></td>
@@ -174,26 +175,26 @@ function draw(){
   const L=70,R=15,T=15,B=35, X=S=>L+(S-lo)/(hi-lo)*(W-L-R), Y=v=>T+(ymax-v)/(ymax-ymin)*(H-T-B);
 
   // grid + axes labels
-  g.font="11px Arial"; g.fillStyle="#666"; g.strokeStyle="#eee"; g.lineWidth=1;
+  g.font="11px Arial"; g.fillStyle="#929aa5"; g.strokeStyle="#2b3139"; g.lineWidth=1;
   for(let i=0;i<=5;i++){ const v=ymin+(ymax-ymin)*i/5, y=Y(v); g.beginPath(); g.moveTo(L,y); g.lineTo(W-R,y); g.stroke(); g.fillText(fmt(Math.round(v)),5,y+4); }
   for(let i=0;i<=6;i++){ const S=lo+(hi-lo)*i/6, x=X(S); g.fillText(Math.round(S),x-16,H-12); }
   // zero line
-  g.strokeStyle="#999"; g.beginPath(); g.moveTo(L,Y(0)); g.lineTo(W-R,Y(0)); g.stroke();
+  g.strokeStyle="#707a8a"; g.beginPath(); g.moveTo(L,Y(0)); g.lineTo(W-R,Y(0)); g.stroke();
   // profit (green) / loss (red) areas
   for(const [col,test] of [["rgba(11,107,43,.18)",v=>v>0],["rgba(176,0,32,.15)",v=>v<0]]){
     g.fillStyle=col; g.beginPath(); g.moveTo(X(curve[0][0]),Y(0));
     curve.forEach(([S,v])=>g.lineTo(X(S),Y(test(v)?v:0))); g.lineTo(X(curve[curve.length-1][0]),Y(0)); g.fill();
   }
   // payoff line
-  g.strokeStyle="#1f3c88"; g.lineWidth=2.5; g.beginPath(); curve.forEach(([S,v],i)=>i?g.lineTo(X(S),Y(v)):g.moveTo(X(S),Y(v))); g.stroke();
+  g.strokeStyle="#fcd535"; g.lineWidth=2.5; g.beginPath(); curve.forEach(([S,v],i)=>i?g.lineTo(X(S),Y(v)):g.moveTo(X(S),Y(v))); g.stroke();
   // spot line
   g.strokeStyle="#f7a400"; g.setLineDash([6,4]); g.lineWidth=1.5; g.beginPath(); g.moveTo(X(spot),T); g.lineTo(X(spot),H-B); g.stroke(); g.setLineDash([]);
-  g.fillStyle="#b36b00"; g.fillText("Spot "+fmt(spot),X(spot)+4,T+12);
+  g.fillStyle="#fcd535"; g.fillText("Spot "+fmt(spot),X(spot)+4,T+12);
 
   // break-evens (where P&L crosses zero)
   const bes=[]; for(let i=1;i<curve.length;i++){ const [s0,v0]=curve[i-1],[s1,v1]=curve[i];
     if((v0<0&&v1>=0)||(v0>0&&v1<=0)){ const be=s0+(s1-s0)*(-v0)/(v1-v0); bes.push(be);
-      g.fillStyle="#7b2cbf"; g.beginPath(); g.arc(X(be),Y(0),5,0,7); g.fill(); g.fillText(Math.round(be),X(be)-14,Y(0)-9); } }
+      g.fillStyle="#b67cff"; g.beginPath(); g.arc(X(be),Y(0),5,0,7); g.fill(); g.fillText(Math.round(be),X(be)-14,Y(0)-9); } }
 
   // stats (slope at the edges tells if profit / loss keeps growing = unlimited)
   const lot = Number(document.getElementById("lot").value)||1;

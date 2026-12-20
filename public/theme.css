@@ -1,0 +1,110 @@
+/* =====================================================================
+   SITE THEME  - dark trading look (style taken from the Binance DESIGN.md:
+   near-black canvas, yellow #FCD535 for primary actions, green up / red down).
+   This file is loaded AFTER each page's own styles, so it wins.
+   To change a colour everywhere, change it in :root below.
+   ===================================================================== */
+:root{
+  --canvas:#0b0e11; --card:#1e2329; --elev:#2b3139; --line:#2b3139; --line2:#3a414b;
+  --text:#eaecef; --muted:#929aa5; --muted2:#707a8a;
+  --primary:#fcd535; --primary-2:#f0b90b; --on-primary:#181a20;
+  --up:#0ecb81; --down:#f6465d; --info:#3b82f6; --purple:#b67cff; --orange:#ff9f43;
+  --font:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+}
+html,body{background:var(--canvas)!important;color:var(--text)!important;font-family:var(--font)!important}
+body{font-size:14px;-webkit-font-smoothing:antialiased}
+a{color:var(--primary)}
+table,td,th,.val,.v,.num,input[type=number]{font-variant-numeric:tabular-nums}
+
+/* ---------- header + tabs ---------- */
+header{background:var(--card)!important;color:var(--text)!important;border-bottom:1px solid var(--line)}
+header h1{color:var(--primary)!important;font-weight:700;letter-spacing:-.2px}
+header a{color:var(--text)!important}
+header label{color:var(--muted)}
+.tabs{background:var(--canvas)!important;border-bottom:1px solid var(--line)}
+.tabs a{color:var(--muted)!important;font-weight:500!important;border-bottom:2px solid transparent!important}
+.tabs a:hover{color:var(--text)!important}
+.tabs a.on{color:var(--text)!important;background:transparent!important;border-bottom-color:var(--primary)!important;font-weight:600!important}
+
+/* ---------- controls ---------- */
+select,input,textarea{background:var(--elev)!important;color:var(--text)!important;border:1px solid var(--line2)!important;border-radius:6px!important}
+input[type=checkbox],input[type=radio]{accent-color:var(--primary)}
+input[type=color]{padding:0!important;background:transparent!important}
+select:focus,input:focus,textarea:focus{outline:none;border-color:var(--primary)!important}
+button,.btn{background:var(--primary)!important;color:var(--on-primary)!important;border:none!important;border-radius:6px!important;font-weight:600!important}
+button:hover,.btn:hover{background:var(--primary-2)!important}
+button.sec,.btn.blue,.presets button,.ghd a.zip{background:var(--elev)!important;color:var(--text)!important;border:1px solid var(--line2)!important}
+button.sec:hover,.btn.blue:hover,.presets button:hover{background:#353c45!important}
+button.del,.snap button.del,.ghd button.delall{background:var(--down)!important;color:#fff!important}
+
+/* ---------- panels / cards / notes ---------- */
+.panel,.box,.card,.allexp,.snap,.side,.chartbox,.synbox,#rtab,.stat,.trade,.empty{background:var(--card)!important;border-color:var(--line)!important;color:var(--text)}
+.stat{background:var(--elev)!important}
+.note,.note2,.stat .l,.card .lbl,.card .sub,.chg,#ltpnote,p,label{color:var(--muted)}
+.demo,.warn{background:rgba(252,213,53,.10)!important;color:var(--primary)!important;border-color:rgba(252,213,53,.3)!important}
+.msg{background:rgba(14,203,129,.12)!important;color:var(--up)!important;border-color:rgba(14,203,129,.35)!important}
+h2,.allhd,.side h3,.ghd,.snap .meta b,.snap a.dl,#alltbl td.exp{color:var(--primary)!important}
+.side h3{border-bottom-color:var(--line)!important}
+.src{background:rgba(14,203,129,.15)!important;color:var(--up)!important;border:1px solid rgba(14,203,129,.4)}
+.src.bad{background:rgba(246,70,93,.15)!important;color:var(--down)!important;border-color:rgba(246,70,93,.4)}
+.frozen{background:var(--elev)!important;color:var(--primary)!important;border-left:4px solid var(--primary)}
+.pos,.ok,.chg .up,.bchg .up{color:var(--up)!important} .neg,.bad,.chg .dn,.bchg .dn{color:var(--down)!important}
+.chg .na{color:var(--muted2)!important}
+
+/* ---------- tables ---------- */
+table{background:var(--card)!important;color:var(--text)}
+th,td{border-color:var(--line)!important}
+thead th,th{background:var(--elev)!important;color:var(--muted)!important;font-weight:600}
+tbody tr:hover td{background:rgba(255,255,255,.03)}
+th.side{background:var(--canvas)!important;color:var(--primary)!important;font-size:14px}
+td.strike,th.strike{background:var(--elev)!important;color:var(--text)!important}
+td.itm{background:rgba(252,213,53,.05)!important}
+tr.atm td.strike{background:var(--primary)!important;color:var(--on-primary)!important}
+tr.ctrl td.strike{background:#7b2cbf!important;color:#fff!important}
+tr.ctrl.atm td.strike{background:linear-gradient(90deg,var(--primary) 50%,#7b2cbf 50%)!important;color:var(--on-primary)!important}
+th.calc{background:rgba(14,203,129,.12)!important;color:var(--up)!important}
+td.iv{color:var(--up)!important} td.ev{color:var(--primary-2)!important} td.neg{color:var(--down)!important}
+th.bephd{background:#4c1d95!important;color:#fff!important}
+th.pbep,td.pbep{background:rgba(255,159,67,.10)!important;color:var(--orange)!important}
+th.bepc,td.bepc{background:rgba(182,124,255,.10)!important;color:var(--purple)!important}
+td.bepc.mid{background:rgba(182,124,255,.18)!important}
+td.bepc.cross{background:var(--primary)!important;color:var(--on-primary)!important;outline:1px solid var(--primary-2)}
+td.ltpUp{background:var(--up)!important;color:#fff!important}
+td.ltpDn{background:var(--down)!important;color:#fff!important}
+#alltbl th{background:var(--elev)!important;color:var(--muted)!important}
+#alltbl tbody tr:hover td{background:rgba(252,213,53,.06)!important}
+#alltbl tr.cur td{background:rgba(252,213,53,.12)!important}
+.synbox th,#tri th,#rtab th{background:var(--elev)!important;color:var(--muted)!important}
+#tri td,#tri th,#rtab td,#rtab th{border-bottom-color:var(--line)!important}
+
+/* ---------- index cards + triangles ---------- */
+.card{border-left-width:4px!important}
+.card .val{color:var(--text)}
+.beptbl,.beptbl td{background:transparent!important}
+.beptbl td+td{color:var(--purple)!important}
+.beptbl td.bchg{color:var(--muted)!important}
+.tri{background:var(--card)!important;border:1px solid var(--line)}
+.tri h2 span{color:var(--primary)!important}
+.tri .box{background:var(--elev)!important;border-color:var(--line2)!important}
+
+/* ---------- charts ---------- */
+#legend,#tri{background:rgba(30,35,41,.92)!important;color:var(--text)!important;border:1px solid var(--line)!important}
+
+/* ---------- ledger / strategy ---------- */
+.op{background:rgba(182,124,255,.10)!important} .op b{color:var(--purple)!important}
+.trade{border-left-color:var(--info)!important} .trade.closed.win{border-left-color:var(--up)!important} .trade.closed.loss{border-left-color:var(--down)!important}
+.snap .img{background:var(--elev)!important}
+
+/* ---------- login ---------- */
+body.login .box,.login .box{box-shadow:0 8px 30px rgba(0,0,0,.6)!important}
+
+/* ---------- option chain: synthetic columns, badges, live bar ---------- */
+th.syn,td.syn{background:rgba(14,203,129,.08)!important;color:var(--up)!important}
+th.synh,td.synh{background:rgba(59,130,246,.10)!important;color:#93b4ff!important}
+th.synl,td.synl{background:rgba(246,70,93,.09)!important;color:#ff8a9a!important}
+.b.ITM{background:var(--up)!important;color:#0b0e11!important} .b.ATM{background:var(--primary)!important;color:var(--on-primary)!important} .b.OTM{background:var(--elev)!important;color:var(--muted)!important}
+#err{color:var(--down)!important}
+.live{background:rgba(14,203,129,.15)!important;color:var(--up)!important;border:1px solid rgba(14,203,129,.4)}
+.info{color:var(--muted)} .info b{color:var(--text)}
+/* login */
+.box h1,h1{color:var(--primary)}
