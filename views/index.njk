@@ -168,14 +168,25 @@ Premium BEPs (next to the strike, premiums only): P High Low BEP = (higher High 
     <span id="ma_note" class="note2"></span></div>
   <div class="mawrap"><table class="matbl" id="ma_tbl"></table></div>
 </div>
-{% if mode=='eod' %}
 <!-- ===== SELLERS' PLAN (GUESS): strategies that fit the 5 most active contracts, with payoff graphs ===== -->
 <div class="allexp" id="plans">
   <div class="allhd"><b>WHAT ARE THE SELLERS DOING? (GUESS)</b> <span id="pl_note" class="note2"></span></div>
-  <div class="note2" style="margin:2px 0 8px">Built from the 5 most active contracts (by volume) of the table's expiry, using official closing prices, 1 lot.
+  <div class="note2" style="margin:2px 0 8px">{% if mode=='live' %}LIVE: built from the 5 most active contracts (by volume) of the table's expiry right now, using live prices (LTP), 1 lot; it changes with every refresh.{% else %}FROZEN SNAPSHOT of the last trading day: built from the 5 most active contracts (by volume) of the table's expiry, using official closing prices, 1 lot; it does not change with the next day's live prices.{% endif %}
    Volume does not show who bought and who sold, so these are possible readings, not facts and not trading advice.</div>
   <div id="pl_cards" class="plcards"></div>
 </div>
+{% if mode=='live' %}
+<!-- ===== MOST ACTIVE STRIKE MIGRATION (today, live): where the busiest CALL / PUT strike moves during the day ===== -->
+<div class="allexp" id="migr">
+  <div class="allhd"><b>MOST ACTIVE STRIKE MIGRATION (TODAY)</b>
+    &nbsp; by <select id="mg_by"><option value="vol">Volume</option><option value="oi">Open Interest</option></select>
+    <span id="mg_note" class="note2"></span></div>
+  <canvas id="mg_cv" width="1300" height="300" style="width:100%;height:auto;background:#161a1e;border-radius:6px;display:block"></canvas>
+  <div class="note2" style="margin-top:6px">Green = busiest CALL strike, red = busiest PUT strike, yellow = NIFTY spot. Older positions fade out; the current strike is bold, with its last move written next to it. Recorded once a minute while this page
+   (or anyone's Live tab) is open during market hours. A put strike stepping UP or a call strike stepping DOWN shows sellers moving closer to the price.</div>
+</div>
+{% endif %}
+{% if mode=='eod' %}
 <div class="allexp" id="allexp">
   <div class="allhd"><b>ALL EXPIRIES</b> <span id="allday"></span> <span id="allfreeze" class="note2"></span></div>
   <div class="allwrap"><table id="alltbl"><thead><tr>
@@ -328,9 +339,10 @@ async function loadChain(){
 
   // ---- 3 SMALL CARDS ----
   fillCards(d, atm, atmRow);
-  window.LASTSPOT = d.spot;
+  window.LASTSPOT = d.spot; window.LASTD = d;
   mostActive();
-  if (MODE === "eod") sellerPlans();
+  sellerPlans();
+  if (MODE === "live") migration();
 
   // ---- CONTROL STRIKE (your method) ----
   // |Call High − Put High| <= limit  AND  |Call Low − Put Low| <= limit
@@ -571,12 +583,22 @@ const PLAN_TOP = 5;
 async function sellerPlans(){
   const box = document.getElementById("pl_cards"), note = document.getElementById("pl_note"); if (!box) return;
   const exp = document.getElementById("expiry").value, spot = window.LASTSPOT;
-  let d;
-  try { d = await (await fetch("/api/mostactive?" + new URLSearchParams({ index: document.getElementById("index").value, mode: "eod", expiry: exp, top: PLAN_TOP }))).json(); }
-  catch { note.textContent = " could not load"; return; }
-  const top = (d.by_volume || []).filter(c => c.close != null);
-  note.textContent = top.length ? ` — ${exp} · spot ${fmt(spot)} · top ${top.length}: ` + top.map(c => `${c.strike} ${c.type}`).join(", ") : "";
-  if (top.length < 2 || !spot){ box.innerHTML = `<div class="manone">Needs volume data for this expiry (End of Day files saved from 23-Dec onward have it).</div>`; return; }
+  let d, top;
+  if (MODE === "live") {
+    // LIVE: rank the contracts already loaded in the table (no extra broker call), prices = LTP
+    const L = window.LASTD || {}, all = [];
+    (L.rows || []).forEach(r => [["ce","CE"],["pe","PE"]].forEach(([k,t]) => { const x = r[k] || {}, p = x.ltp ?? x.close;
+      if (p != null && x.volume > 0) all.push({ strike: r.strike, type: t, close: p, volume: x.volume }); }));
+    top = all.sort((a,b) => b.volume - a.volume).slice(0, PLAN_TOP);
+    d = { lot: ({{ lots | dump | safe }})[document.getElementById("index").value] || 65 };
+  } else {
+    // END OF DAY: frozen snapshot of the last trading day (official closes)
+    try { d = await (await fetch("/api/mostactive?" + new URLSearchParams({ index: document.getElementById("index").value, mode: "eod", expiry: exp, top: PLAN_TOP }))).json(); }
+    catch { note.textContent = " could not load"; return; }
+    top = (d.by_volume || []).filter(c => c.close != null);
+  }
+  note.textContent = top.length ? ` — ${exp} · ${MODE === "live" ? "LIVE " + new Date().toLocaleTimeString("en-IN", {hour:"2-digit", minute:"2-digit"}) : "snapshot of " + (d.trade_date || "")} · spot ${fmt(spot)} · top ${top.length}: ` + top.map(c => `${c.strike} ${c.type}`).join(", ") : "";
+  if (top.length < 2 || !spot){ box.innerHTML = `<div class="manone">${MODE === "live" ? "Needs live volume from your broker (or the NSE website backup)." : "Needs volume data for this expiry (End of Day files saved from 23-Dec onward have it)."}</div>`; return; }
   const lot = d.lot || 65, px = c => c.close;
   const CE = top.filter(c => c.type === "CE").sort((a,b) => a.strike - b.strike), PE = top.filter(c => c.type === "PE").sort((a,b) => a.strike - b.strike);
   const near = l => l.length ? l.reduce((a,b) => Math.abs(b.strike - spot) < Math.abs(a.strike - spot) ? b : a) : null;
@@ -609,25 +631,48 @@ async function sellerPlans(){
   box.innerHTML = plans.slice(0, 4).map((p, i) => `<div class="plcard"><div class="plname">${p.name}</div>
     <div class="pllegs">${p.legs.map(l => `<span class="${l.side==="SELL"?"bad":"ok"}">${l.side}</span> ${l.qty>1?l.qty+" × ":""}${l.strike} ${l.type} @ ${fmt(l.price)}`).join("<br>")}</div>
     <canvas id="plc${i}" width="460" height="220"></canvas><div class="plstats" id="pls${i}"></div><div class="plwhy">${p.why}</div></div>`).join("");
-  plans.slice(0, 4).forEach((p, i) => drawPlan(p, spot, lot, i));
+  // LIVE: remember earlier versions of each strategy (when the busy strikes migrate) and draw them faded
+  plans.slice(0, 4).forEach((p, i) => {
+    let olds = [];
+    if (MODE === "live") {
+      const key = `plh|${document.getElementById("index").value}|${exp}|${new Date().toISOString().slice(0,10)}|${p.name}`;
+      const sig = p.legs.map(l => `${l.side}${l.qty}${l.strike}${l.type}`).join(",");
+      let h = []; try { h = JSON.parse(localStorage.getItem(key) || "[]"); } catch {}
+      if (!h.length || h.at(-1).sig !== sig) { h.push({ sig, legs: p.legs, at: new Date().toLocaleTimeString("en-IN", {hour:"2-digit", minute:"2-digit"}) }); h = h.slice(-5); }
+      else h[h.length - 1].legs = p.legs;                     // same strikes: keep the latest prices
+      try { localStorage.setItem(key, JSON.stringify(h)); } catch {}
+      olds = h.slice(0, -1);
+    }
+    drawPlan(p, spot, lot, i, olds);
+  });
 }
 function planPnL(p, S, lot){
   return p.legs.reduce((t, l) => { const v = l.type === "CE" ? Math.max(S - l.strike, 0) : Math.max(l.strike - S, 0);
     return t + (l.side === "SELL" ? (l.price - v) : (v - l.price)) * l.qty; }, 0) * lot;
 }
-function drawPlan(p, spot, lot, i){
+function drawPlan(p, spot, lot, i, olds = []){
   const cv = document.getElementById("plc" + i), g = cv.getContext("2d"), W = cv.width, H = cv.height, Lm = 52, Rm = 10, T = 12, B = 26;
-  const ks = p.legs.map(l => l.strike), lo = Math.min(spot, ...ks) - 400, hi = Math.max(spot, ...ks) + 400, step = 5;
+  const ks = [...p.legs, ...olds.flatMap(o => o.legs)].map(l => l.strike), lo = Math.min(spot, ...ks) - 400, hi = Math.max(spot, ...ks) + 400, step = 5;
   const pts = []; for (let S = lo; S <= hi; S += step) pts.push([S, planPnL(p, S, lot)]);
-  const ys = pts.map(q => q[1]), mx = Math.max(...ys, 0), mn = Math.min(...ys, 0), pad = (mx - mn) * 0.08 || 1;
+  const oldPts = olds.map(o => { const q = []; for (let S = lo; S <= hi; S += step) q.push([S, planPnL(o, S, lot)]); return q; });
+  const ys = pts.map(q => q[1]), allY = ys.concat(...oldPts.map(q => q.map(z => z[1])));
+  const mx = Math.max(...allY, 0), mn = Math.min(...allY, 0), pad = (mx - mn) * 0.08 || 1;
   const X = S => Lm + (S - lo) / (hi - lo) * (W - Lm - Rm), Y = v => T + (mx + pad - v) / (mx - mn + 2 * pad) * (H - T - B);
   g.clearRect(0, 0, W, H); g.font = "10px Arial";
   g.strokeStyle = "#2b3139"; g.fillStyle = "#929aa5";
   for (let k = 0; k <= 4; k++){ const v = mn - pad + (mx - mn + 2*pad) * k / 4, y = Y(v); g.beginPath(); g.moveTo(Lm, y); g.lineTo(W - Rm, y); g.stroke(); g.fillText(Math.round(v).toLocaleString("en-IN"), 2, y + 3); }
   for (let k = 0; k <= 4; k++){ const S = lo + (hi - lo) * k / 4; g.fillText(Math.round(S), Math.min(X(S) - 14, W - 32), H - 8); }
-  for (let j = 1; j < pts.length; j++){            // green above zero, red below
+  // earlier versions (strikes before they migrated): thin and faded, the oldest the faintest
+  oldPts.forEach((q, n) => {
+    const a = 0.12 + 0.3 * (n + 1) / (oldPts.length + 1);
+    g.strokeStyle = `rgba(234,236,239,${a})`; g.lineWidth = 1.2; g.setLineDash([5, 3]);
+    g.beginPath(); q.forEach(([S, v], j) => j ? g.lineTo(X(S), Y(v)) : g.moveTo(X(S), Y(v))); g.stroke(); g.setLineDash([]);
+    const tip = q.reduce((b, z) => (z[1] > b[1] ? z : b)); g.fillStyle = `rgba(234,236,239,${a + 0.2})`; g.fillText(olds[n].at || "", X(tip[0]) + 4, Y(tip[1]) - 4);
+  });
+  g.lineWidth = 3;
+  for (let j = 1; j < pts.length; j++){            // NOW: bold, green above zero, red below
     const [a, va] = pts[j-1], [b, vb] = pts[j];
-    g.strokeStyle = (va + vb) / 2 >= 0 ? "#0ecb81" : "#f6465d"; g.lineWidth = 2;
+    g.strokeStyle = (va + vb) / 2 >= 0 ? "#0ecb81" : "#f6465d"; g.lineWidth = 3;
     g.beginPath(); g.moveTo(X(a), Y(va)); g.lineTo(X(b), Y(vb)); g.stroke();
   }
   g.strokeStyle = "#707a8a"; g.lineWidth = 1; g.beginPath(); g.moveTo(Lm, Y(0)); g.lineTo(W - Rm, Y(0)); g.stroke();
@@ -644,8 +689,63 @@ function drawPlan(p, spot, lot, i){
     `${net >= 0 ? "Net credit" : "Net debit"} <b>${fmt(Math.abs(net))}</b> (₹${Math.round(Math.abs(net) * lot).toLocaleString("en-IN")}) · ` +
     `Max profit <b class="ok">₹${Math.round(best).toLocaleString("en-IN")}${(edge(hi + 1000) > best + 1 || edge(lo - 1000) > best + 1) ? "+" : ""}</b> · ` +
     `Max loss <b class="bad">${openUp || openDn ? "unlimited" : "₹" + Math.round(-worst).toLocaleString("en-IN")}</b><br>` +
-    `Break-even ${be.length ? be.map(x => Math.round(x)).join(" / ") : "-"}`;
+    `Break-even ${be.length ? be.map(x => Math.round(x)).join(" / ") : "-"}` +
+    (olds.length ? `<br><span class="note2">Faded dashed lines = earlier today: ` + olds.map(o => `${o.at} ${o.legs.map(l => l.strike + " " + l.type).join(" / ")}`).join(" → ") + ` → <b>now</b></span>` : "");
 }
+
+// MOST ACTIVE STRIKE MIGRATION: step lines of the busiest CALL and PUT strike through the day
+async function migration(){
+  const cv = document.getElementById("mg_cv"); if (!cv) return;
+  const by = document.getElementById("mg_by").value, exp = document.getElementById("expiry").value;
+  let j; try { j = await (await fetch("/api/matrack?" + new URLSearchParams({ index: document.getElementById("index").value, expiry: exp }))).json(); } catch { return; }
+  const P = (j.points || []), g = cv.getContext("2d"), W = cv.width, H = cv.height, Lm = 70, Rm = 150, T = 16, B = 28;
+  g.clearRect(0, 0, W, H); g.font = "12px Arial";
+  const ck = by === "oi" ? "ce_oi" : "ce_vol", pk = by === "oi" ? "pe_oi" : "pe_vol";
+  document.getElementById("mg_note").textContent = ` — ${exp} · ${P.length} minute(s) recorded today`;
+  if (P.length < 1){ g.fillStyle = "#929aa5"; g.fillText("Nothing recorded yet today: it starts at 9:15 AM once the Live tab loads data.", Lm, H / 2); return; }
+  const vals = P.flatMap(p => [p[ck], p[pk], p.spot]).filter(v => v != null);
+  let lo = Math.min(...vals) - 50, hi = Math.max(...vals) + 50;
+  const t0 = 555, t1 = 930, X = t => Lm + (t - t0) / (t1 - t0) * (W - Lm - Rm), Y = v => T + (hi - v) / (hi - lo) * (H - T - B);
+  g.strokeStyle = "#2b3139"; g.fillStyle = "#929aa5";
+  const gap = (hi - lo) > 1500 ? 200 : (hi - lo) > 600 ? 100 : 50;
+  for (let v = Math.ceil(lo / gap) * gap; v <= hi; v += gap){ g.beginPath(); g.moveTo(Lm, Y(v)); g.lineTo(W - Rm, Y(v)); g.stroke(); g.fillText(v, 8, Y(v) + 4); }
+  for (let t = 555; t <= 930; t += 45){ const h = Math.floor(t / 60), m = t % 60; g.fillText(`${h > 12 ? h - 12 : h}:${String(m).padStart(2,"0")}`, X(t) - 14, H - 8); }
+  // OLD data faded, NEW data bold: each piece gets more solid the more recent it is,
+  // and the latest strike (since its last move) is drawn thick and fully solid.
+  const rgba = (hex, a) => { const n = parseInt(hex.slice(1), 16); return `rgba(${n>>16&255},${n>>8&255},${n&255},${a})`; };
+  const step = (key, col, w, dash) => {
+    const Q = P.filter(p => p[key] != null); if (!Q.length) return null;
+    let lastMove = 0; for (let i = 1; i < Q.length; i++) if (Q[i][key] !== Q[i-1][key]) lastMove = i;
+    g.setLineDash(dash || []);
+    for (let i = 0; i < Q.length; i++){
+      const a = Q[i], bq = Q[i+1], xa = X(a.t), xb = bq ? X(bq.t) : X(a.t) + 4;
+      const recent = i >= lastMove, alpha = recent ? 1 : 0.12 + 0.6 * Math.pow(i / Math.max(1, lastMove), 2);
+      g.strokeStyle = rgba(col, alpha); g.lineWidth = recent ? w + 2 : w * 0.7;
+      g.beginPath(); g.moveTo(xa, Y(a[key])); g.lineTo(xb, Y(a[key]));
+      if (bq && bq[key] !== a[key]) g.lineTo(xb, Y(bq[key]));       // the jump to the new strike
+      g.stroke();
+    }
+    g.setLineDash([]);
+    for (let i = 1; i < Q.length; i++) if (Q[i][key] !== Q[i-1][key]) {   // a dot where the strike moved
+      const recent = i === lastMove; g.fillStyle = rgba(col, recent ? 1 : 0.25 + 0.5 * i / Q.length);
+      g.beginPath(); g.arc(X(Q[i].t), Y(Q[i][key]), recent ? 6 : 3.5, 0, 7); g.fill();
+      if (recent) { g.fillStyle = col; g.font = "bold 12px Arial"; g.fillText(`${Q[i-1][key]} → ${Q[i][key]}`, X(Q[i].t) + 8, Y(Q[i][key]) - 8); g.font = "12px Arial"; }
+    }
+    return Q.at(-1)[key];
+  };
+  // spot: a plain thin dashed line (it moves every minute, so no steps / dots)
+  const SP = P.filter(q => q.spot != null); let sp = SP.length ? SP.at(-1).spot : null;
+  if (SP.length){ g.strokeStyle = "rgba(252,213,53,.8)"; g.lineWidth = 1.5; g.setLineDash([4, 3]); g.beginPath();
+    SP.forEach((q, i) => i ? g.lineTo(X(q.t), Y(q.spot)) : g.moveTo(X(q.t), Y(q.spot))); g.stroke(); g.setLineDash([]); }
+  const c = step(ck, "#0ecb81", 3), p = step(pk, "#f6465d", 3);
+  const lab = (v, txt, col) => { if (v == null) return; g.fillStyle = col; g.fillText(txt, W - Rm + 8, Y(v) + 4); };
+  const labs = [[c, `CALL ${c}`, "#0ecb81"], [p, `PUT ${p}`, "#f6465d"], [sp, `spot ${sp != null ? Math.round(sp) : ""}`, "#fcd535"]].filter(x => x[0] != null).sort((a,b) => b[0] - a[0]);
+  let py = -1e9; labs.forEach(([v, t, col]) => { const y = Math.max(Y(v), py + 16); py = y; g.fillStyle = col; g.fillText(t, W - Rm + 8, y + 4); });
+  // how many times each moved
+  const moves = k => { let n = 0, pv = null; for (const q of P){ if (q[k] != null){ if (pv != null && q[k] !== pv) n++; pv = q[k]; } } return n; };
+  document.getElementById("mg_note").textContent += ` · CALL strike moved ${moves(ck)}×, PUT strike moved ${moves(pk)}×`;
+}
+document.addEventListener("change", e => { if (e.target && e.target.id === "mg_by") migration(); });
 
 function jumpStrike(k){
   const td = [...document.querySelectorAll("td.strike")].find(t => parseFloat(t.textContent) === k);

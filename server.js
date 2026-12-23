@@ -1369,7 +1369,7 @@ env.addFilter("tojson", (v) => new nunjucks.runtime.SafeString(JSON.stringify(v)
 const view = (res, name, ctx) => res.render(name, ctx);
 
 const baseUrl = (req) => process.env.BASE_URL || `${req.protocol}://${req.get("host")}`;
-const commonCtx = () => ({ broker_name: BROKERS[BROKER()][0], demo: isDemo(), eod_source: EOD_SOURCE(), live_source: LIVE_SOURCE() });
+const commonCtx = () => ({ broker_name: BROKERS[BROKER()][0], demo: isDemo(), eod_source: EOD_SOURCE(), live_source: LIVE_SOURCE(), lots: LOT_SIZES });
 
 // ---- login pages (open to everyone) ----
 app.get("/login", (req, res) => view(res, "login.njk", { setup: !passwordIsSet(), msg: req.query.msg || "" }));
@@ -1441,8 +1441,17 @@ app.get("/api/mostactive", wrap(async (req) => {
     ltp: x.ltp ?? (live ? x.close : null) ?? null, volume: x.volume ?? null, oi: x.oi ?? null, src });
   const fromRows = (expiry, rows) => rows.forEach((r) => { add(expiry, r.strike, "CE", r.ce); add(expiry, r.strike, "PE", r.pe); });
   let source = "", day = null, note = "";
+  const MA_DIR = path.join(DATA_DIR, "most_active"); fs.mkdirSync(MA_DIR, { recursive: true });
+  const snapFile = (d2) => path.join(MA_DIR, `${index}_${d2}.json`);
+  let frozenSnap = null;
   if (!live) {
     day = lastTradingDay(now);
+    // already frozen for this day? (write-once file, never changed by later live data)
+    const fz = readJSON(snapFile(day), null);
+    if (fz) { frozenSnap = fz; source = fz.source + " (frozen snapshot)";
+      for (const c of fz.list) if (want === "all" || c.expiry === want) list.push(c); }
+  }
+  if (!live && !frozenSnap) {
     // newest day that has data: NSE bhavcopy (every strike, every expiry) or the frozen files
     let bh = null;
     for (let i = 0; i < 6 && !bh; i++) {
@@ -1452,8 +1461,21 @@ app.get("/api/mostactive", wrap(async (req) => {
     }
     if (bh) {
       source = "NSE official bhavcopy";
-      for (const [e, chain] of Object.entries(bh.opts[index] || {})) if (want === "all" || e === want)
+      const allList = [], keep = list.length;
+      for (const [e, chain] of Object.entries(bh.opts[index] || {}))
         for (const [k, v] of Object.entries(chain)) { add(e, k, "CE", v.ce); add(e, k, "PE", v.pe); }
+      allList.push(...list.splice(keep));
+      // FREEZE this day's list once (all expiries); later requests read the frozen file
+      try {
+        const f = snapFile(bh.trade_date);
+        if (!fs.existsSync(f) && !eodWindowClosed(now)) {
+          fs.writeFileSync(f, JSON.stringify({ index, trade_date: bh.trade_date, source, frozen_at: new Date().toISOString(),
+            list: allList.filter((c) => (c.volume || 0) > 0 || (c.oi || 0) > 0) }), { flag: "wx" });
+          fs.chmodSync(f, 0o444);
+        }
+      } catch (e) { if (e.code !== "EEXIST") console.log("most-active freeze:", e.message); }
+      day = bh.trade_date;
+      for (const c of allList) if (want === "all" || c.expiry === want) list.push(c);
     } else {
       source = "frozen End of Day files";
       for (const f of fs.readdirSync(SNAPSHOT_FOLDER).filter((f) => f.startsWith(index + "_") && f.endsWith(`_${day}.json`))) {
@@ -1486,7 +1508,33 @@ app.get("/api/mostactive", wrap(async (req) => {
 }));
 app.get("/api/candles", wrap((req) => getCandles(String(req.query.symbol || DEFAULT_INDEX), Number(req.query.interval || 5))));
 app.get("/vendor/lightweight-charts.js", (req, res) => res.sendFile(path.join(__dirname, "node_modules", "lightweight-charts", "dist", "lightweight-charts.standalone.production.js")));
-app.get("/api/chain", wrap((req) => getChain(indexOk(req.query.index || DEFAULT_INDEX), expiryOk(req.query.expiry), req.query.live === "1")));
+// ---- MOST ACTIVE STRIKE MIGRATION: during market hours every live chain load records which strikes are
+//      the most active (by volume and by OI) for that expiry, at most once a minute, into a small day file.
+const TRACK_DIR = path.join(DATA_DIR, "ma_track"); fs.mkdirSync(TRACK_DIR, { recursive: true });
+const trackFile = (index, expiry, day) => path.join(TRACK_DIR, `${index}_${expiry}_${day}.json`);
+function trackActive(index, expiry, d) {
+  const now = istNow();
+  if (!marketIsOpen(now) || !d || !d.rows || !d.rows.length) return;
+  const best = (side, key) => { let b = null; for (const r of d.rows) { const v = (r[side] || {})[key]; if (v > 0 && (!b || v > b.v)) b = { k: r.strike, v }; } return b; };
+  const cv = best("ce", "volume"), pv = best("pe", "volume"), co = best("ce", "oi"), po = best("pe", "oi");
+  if (!cv && !pv && !co && !po) return;
+  const f = trackFile(index, expiry, now.date), j = readJSON(f, { index, expiry, date: now.date, points: [] });
+  const t = now.minutes;                                    // minutes since midnight IST
+  if (j.points.length && j.points.at(-1).t === t) return;  // once a minute is enough
+  j.points.push({ t, spot: d.spot ?? null, ce_vol: cv && cv.k, pe_vol: pv && pv.k, ce_oi: co && co.k, pe_oi: po && po.k });
+  writeJSON(f, j);
+}
+app.get("/api/chain", wrap(async (req) => {
+  const index = indexOk(req.query.index || DEFAULT_INDEX), expiry = expiryOk(req.query.expiry), live = req.query.live === "1";
+  const d = await getChain(index, expiry, live);
+  if (live) try { trackActive(index, expiry, d); } catch (e) { console.log("track:", e.message); }
+  return d;
+}));
+app.get("/api/matrack", wrap((req) => {
+  const index = indexOk(req.query.index || DEFAULT_INDEX), expiry = expiryOk(req.query.expiry);
+  const day = /^\d{4}-\d{2}-\d{2}$/.test(req.query.date || "") ? req.query.date : istNow().date;
+  return readJSON(trackFile(index, expiry, day), { index, expiry, date: day, points: [] });
+}));
 
 // ---- broker settings ----
 const mask = (v) => (v ? "•".repeat(8) + String(v).slice(-4) : "");
