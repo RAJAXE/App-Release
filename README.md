@@ -39,6 +39,10 @@ Six tabs: **End of Day** (frozen NSE official closes), **Live Market**, **Strate
   BUY / SELL = Elder bulls/bears + close crossing the 1.5 band and R1 / S1 on the same candle, with a popup,
   beep and browser notification. All inputs are in the side panel. Option candles come
   from the broker (Dhan / Zerodha / Upstox); without a broker, from the NSE website (today only).
+* **Most Active Contracts** (End of Day and Live tabs): the top 5 CALL / PUT contracts of the chosen expiry by
+  volume and by open interest, with price and change; click a row to jump to that strike. Volume / OI come from
+  the broker, the NSE bhavcopy or the NSE website (frozen files saved before this update have none).
+  Change the list length with `MA_TOP` in `views/index.njk`.
 * **All expiries**: the expiry list shows every expiry the broker offers (plus older frozen ones, marked
   *expired*). After 9 PM IST the server freezes the EOD data of **every available expiry** by itself
   (setting `FREEZE_INDICES`, default NIFTY; `MAX_FREEZE_EXPIRIES` 0 = all). It takes a few minutes because

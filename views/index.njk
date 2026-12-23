@@ -81,6 +81,16 @@
   th.bepc,td.bepc{text-align:center;background:#f5effc;color:#5b21b6;font-weight:bold}
   td.bepc.mid{background:#ece0fa}
   td.bepc.cross{background:#fde047 !important;color:#713f12 !important;outline:1px solid #eab308}
+  .mawrap{display:flex;flex-wrap:wrap;gap:16px}
+  .mawrap>div{flex:1 1 420px}
+  .mat{font-size:12px;margin:2px 0 4px;color:#555}
+  .matbl{min-width:0 !important;width:100%;font-size:13px}
+  .matbl tr{cursor:pointer}
+  .matbl td.mac{text-align:left;font-weight:bold}
+  .matbl td.mac.CE{color:#0ecb81} .matbl td.mac.PE{color:#f6465d}
+  .matbl td.mak{font-weight:bold;color:#fcd535}
+  .matbl td.manone{text-align:left;color:#929aa5}
+  tr.maflash td{outline:2px solid #fcd535}
   th.synl,td.synl{text-align:center;background:#fdecec;color:#9f1239;font-weight:bold}
   th.synh,td.synh{text-align:center;background:#eef2ff;color:#3730a3;font-weight:bold}
   th.syn,td.syn{text-align:center;background:#e8f7ee;color:#0b6b2b;font-weight:bold}
@@ -142,6 +152,14 @@ Synthetic future: Call side = Strike + Call intrinsic &nbsp;|&nbsp; Put side = S
 Synthetic future HIGH: if Call High &gt; Put Low → Call side = Strike + (Call High − Put Low), else Put side = Strike − (Put Low − Call High). &nbsp;
 Synthetic future LOW: if Put High &gt; Call Low → Put side = Strike − (Put High − Call Low), else Call side = Strike + (Call Low − Put High). &nbsp;
 Premium BEPs (next to the strike, premiums only): P High Low BEP = (higher High + lower Low) ÷ 2 &nbsp;|&nbsp; P High BEP = (Call High + Put High) ÷ 2 &nbsp;|&nbsp; P Low BEP = (Call Low + Put Low) ÷ 2.</div>
+<!-- ===== MOST ACTIVE CONTRACTS (this expiry): top by Volume and by Open Interest ===== -->
+<div class="allexp" id="mactive">
+  <div class="allhd"><b>MOST ACTIVE CONTRACTS</b> <span id="ma_note" class="note2"></span></div>
+  <div class="mawrap">
+    <div><div class="mat">By Volume (traded today)</div><table class="matbl" id="ma_vol"></table></div>
+    <div><div class="mat">By Open Interest</div><table class="matbl" id="ma_oi"></table></div>
+  </div>
+</div>
 {% if mode=='eod' %}
 <div class="allexp" id="allexp">
   <div class="allhd"><b>ALL EXPIRIES</b> <span id="allday"></span> <span id="allfreeze" class="note2"></span></div>
@@ -295,6 +313,7 @@ async function loadChain(){
 
   // ---- 3 SMALL CARDS ----
   fillCards(d, atm, atmRow);
+  mostActive(d);
 
   // ---- CONTROL STRIKE (your method) ----
   // |Call High − Put High| <= limit  AND  |Call Low − Put Low| <= limit
@@ -487,6 +506,35 @@ async function snapAllMissing(){
 // ================= 3 SMALL CARDS =================
 // Card 1: index spot.  Card 2: current-month futures.  Card 3: synthetic future at ATM
 // (ATM strike + ATM call close − ATM put close) and its gap from the real futures price.
+// MOST ACTIVE CONTRACTS: rank every CALL and PUT of this expiry by volume and by open interest.
+// Click a row to jump to that strike in the table.
+const MA_TOP = 5;                                   // how many contracts to show in each list (change here)
+function mostActive(d){
+  const all = [];
+  (d.rows||[]).forEach(r => [["ce","CE"],["pe","PE"]].forEach(([s,t]) => {
+    const x = r[s]||{}; all.push({strike:r.strike, type:t, price:(MODE==="live" && x.ltp!=null ? x.ltp : x.close), chg:(x.close!=null && x.prev_close!=null ? x.close-x.prev_close : null),
+                                  vol:x.volume, oi:x.oi});
+  }));
+  const big = v => v==null ? "-" : v>=1e7 ? (v/1e7).toFixed(2)+" Cr" : v>=1e5 ? (v/1e5).toFixed(2)+" L" : Number(v).toLocaleString("en-IN");
+  const fill = (id, key) => {
+    const list = all.filter(c => c[key]!=null && c[key]>0).sort((a,b) => b[key]-a[key]).slice(0, MA_TOP);
+    const el = document.getElementById(id);
+    if (!list.length){ el.innerHTML = `<tr><td class="manone">Not available from this data source${d.frozen ? " (older frozen files have no volume / OI)" : ""}</td></tr>`; return; }
+    el.innerHTML = `<tr><th>#</th><th>Contract</th><th>Price</th><th>Change</th><th>Volume</th><th>Open Int.</th></tr>` +
+      list.map((c,i) => `<tr onclick="jumpStrike(${c.strike})"><td>${i+1}</td><td class="mac ${c.type}">${c.strike} ${c.type}</td><td>${fmt(c.price)}</td>
+        <td class="${c.chg==null?"":c.chg>=0?"ok":"bad"}">${c.chg==null?"-":(c.chg>=0?"+":"")+fmt(c.chg)}</td>
+        <td${key==="vol"?' class="mak"':""}>${big(c.vol)}</td><td${key==="oi"?' class="mak"':""}>${big(c.oi)}</td></tr>`).join("");
+  };
+  fill("ma_vol","vol"); fill("ma_oi","oi");
+  document.getElementById("ma_note").textContent = `— ${document.getElementById("expiry").value||""} · ${MODE==="live" ? "live" : "frozen end-of-day"} data · strikes shown in the table`;
+}
+function jumpStrike(k){
+  const td = [...document.querySelectorAll("td.strike")].find(t => parseFloat(t.textContent) === k);
+  if (!td) return;
+  td.scrollIntoView({block:"center", behavior:"smooth"});
+  td.parentElement.classList.add("maflash"); setTimeout(() => td.parentElement.classList.remove("maflash"), 2500);
+}
+
 function fillCards(d, atm, row){
   const set=(id,v)=>document.getElementById(id).innerHTML=v;
   document.querySelectorAll(".iname").forEach(e=>e.textContent=document.getElementById("index").value);

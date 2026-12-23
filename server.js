@@ -263,7 +263,8 @@ async function dhanChain(index, expiry, officialDate) {
 
   const side = (opt) => {
     opt = opt || {}; const x = hl[String(opt.security_id || "")] || {};
-    return { prev_close: x.prev_close ?? opt.previous_close_price, open: x.open, high: x.high, low: x.low, close: opt.last_price };
+    return { prev_close: x.prev_close ?? opt.previous_close_price, open: x.open, high: x.high, low: x.low, close: opt.last_price,
+             volume: opt.volume ?? null, oi: opt.oi ?? null };
   };
   const rows = strikes.map((k) => ({ strike: k, ce: side(raw[keyOf[k]].ce), pe: side(raw[keyOf[k]].pe) }));
 
@@ -366,7 +367,7 @@ async function zerodhaChain(index, expiry, officialDate) {
   const side = async (k, t) => {
     const r = by[k][t]; if (!r) return {};
     const d = q["NFO:" + r.tradingsymbol] || {}, o = d.ohlc || {};
-    const res = { prev_close: o.close, open: o.open, high: o.high, low: o.low, close: d.last_price };
+    const res = { prev_close: o.close, open: o.open, high: o.high, low: o.low, close: d.last_price, volume: d.volume ?? null, oi: d.oi ?? null };
     if (officialDate) {
       const eod = await kiteEod(r.instrument_token, officialDate);
       if (eod.close != null) { res.ltp = res.close; Object.assign(res, eod); }
@@ -435,7 +436,7 @@ async function upstoxChain(index, expiry, officialDate) {
   const side = async (k, s) => {
     const o = by[k][s]; if (!o) return {};
     const md = o.market_data || {}, q = (ohlc[o.instrument_key] || {}).ohlc || {};
-    const res = { prev_close: md.close_price, open: q.open, high: q.high, low: q.low, close: md.ltp };
+    const res = { prev_close: md.close_price, open: q.open, high: q.high, low: q.low, close: md.ltp, volume: md.volume ?? null, oi: md.oi ?? null };
     if (officialDate) {
       const eod = await upstoxEod(o.instrument_key, officialDate);
       if (eod.close != null) { res.ltp = res.close; Object.assign(res, eod); }
@@ -559,7 +560,8 @@ async function nseBhavcopy(day) {
       if (r.TradDt && r.TradDt.trim() !== day) continue;                    // wrong day = not trusted
       const expiry = (r.FininstrmActlXpryDt || r.XpryDt || "").trim();
       const px = { open: pos(r.OpnPric), high: pos(r.HghPric), low: pos(r.LwPric), close: num(r.ClsPric),
-                   ltp: pos(r.LastPric), prev_close: num(r.PrvsClsgPric), settle: num(r.SttlmPric), oi: num(r.OpnIntrst) };
+                   ltp: pos(r.LastPric), prev_close: num(r.PrvsClsgPric), settle: num(r.SttlmPric), oi: num(r.OpnIntrst),
+                   volume: num(r.TtlTradgVol) };
       if (r.FinInstrmTp === "IDO") {
         const k = String(num(r.StrkPric)), side = r.OptnTp === "CE" ? "ce" : "pe";
         (((out.opts[sym] ||= {})[expiry] ||= {})[k] ||= {})[side] = px;
@@ -632,7 +634,8 @@ async function nseLiveContracts(index) {
 }
 async function nseLiveContractsFetch(index) {
   const j = await nseGet(`https://www.nseindia.com/api/quote-derivative?symbol=${encodeURIComponent(index)}`, true);
-  const list = (j.stocks || []).map((s) => s.metadata || {});
+  const list = (j.stocks || []).map((s) => ({ ...(s.metadata || {}),
+    _oi: num(((s.marketDeptOrderBook || {}).tradeInfo || {}).openInterest) }));
   if (!list.length) throw new Error("NSE live quote was empty");
   return { list, underlying: num(j.underlyingValue) };
 }
@@ -650,7 +653,8 @@ async function nseLiveExpiries(index) {
 async function nseLiveChain(index, expiry) {
   const { list, underlying } = await nseLiveContracts(index);
   const px = (m) => ({ prev_close: num(m.prevClose), open: pos(m.openPrice), high: pos(m.highPrice), low: pos(m.lowPrice),
-                       close: pos(m.lastPrice) });                   // 0 = not traded -> blank
+                       close: pos(m.lastPrice),                      // 0 = not traded -> blank
+                       volume: num(m.numberOfContractsTraded), oi: m._oi });
   const chain = {};
   for (const m of list) {
     if (!/option/i.test(m.instrumentType || "") || fromNseDate(m.expiryDate) !== expiry) continue;
