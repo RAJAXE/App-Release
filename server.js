@@ -61,6 +61,8 @@ const MAX_FREEZE_EXPIRIES = 0;           // 0 = all available expiries; e.g. 6 =
 
 // Lot sizes for the Strategy tab  (!! check NSE's current lot sizes)
 const LOT_SIZES = { NIFTY: 65, BANKNIFTY: 30, FINNIFTY: 60, MIDCPNIFTY: 120 };
+/** Broker volume / OI come as QUANTITY; NSE shows CONTRACTS (lots). Convert. */
+const perLot = (q, index) => (q == null || !Number.isFinite(Number(q)) ? null : Math.round(Number(q) / (LOT_SIZES[index] || 1)));
 // ---------------------------------------------------------------------
 
 
@@ -264,7 +266,7 @@ async function dhanChain(index, expiry, officialDate) {
   const side = (opt) => {
     opt = opt || {}; const x = hl[String(opt.security_id || "")] || {};
     return { prev_close: x.prev_close ?? opt.previous_close_price, open: x.open, high: x.high, low: x.low, close: opt.last_price,
-             volume: opt.volume ?? null, oi: opt.oi ?? null };
+             volume: perLot(opt.volume, index), oi: perLot(opt.oi, index) };
   };
   const rows = strikes.map((k) => ({ strike: k, ce: side(raw[keyOf[k]].ce), pe: side(raw[keyOf[k]].pe) }));
 
@@ -367,7 +369,7 @@ async function zerodhaChain(index, expiry, officialDate) {
   const side = async (k, t) => {
     const r = by[k][t]; if (!r) return {};
     const d = q["NFO:" + r.tradingsymbol] || {}, o = d.ohlc || {};
-    const res = { prev_close: o.close, open: o.open, high: o.high, low: o.low, close: d.last_price, volume: d.volume ?? null, oi: d.oi ?? null };
+    const res = { prev_close: o.close, open: o.open, high: o.high, low: o.low, close: d.last_price, volume: perLot(d.volume, index), oi: perLot(d.oi, index) };
     if (officialDate) {
       const eod = await kiteEod(r.instrument_token, officialDate);
       if (eod.close != null) { res.ltp = res.close; Object.assign(res, eod); }
@@ -436,7 +438,7 @@ async function upstoxChain(index, expiry, officialDate) {
   const side = async (k, s) => {
     const o = by[k][s]; if (!o) return {};
     const md = o.market_data || {}, q = (ohlc[o.instrument_key] || {}).ohlc || {};
-    const res = { prev_close: md.close_price, open: q.open, high: q.high, low: q.low, close: md.ltp, volume: md.volume ?? null, oi: md.oi ?? null };
+    const res = { prev_close: md.close_price, open: q.open, high: q.high, low: q.low, close: md.ltp, volume: perLot(md.volume, index), oi: perLot(md.oi, index) };
     if (officialDate) {
       const eod = await upstoxEod(o.instrument_key, officialDate);
       if (eod.close != null) { res.ltp = res.close; Object.assign(res, eod); }
@@ -549,19 +551,21 @@ async function nseBhavcopy(day) {
   if (bhavMem.has(day)) return bhavMem.get(day);
   const cacheFile = path.join(NSE_CACHE, `fo_${day}.json`);
   let out = readJSON(cacheFile, null);
+  if (out && !out.v2) out = null;                         // cache from before volume / OI were kept -> download again
   if (!out) {
     const url = `https://nsearchives.nseindia.com/content/fo/BhavCopy_NSE_FO_0_0_0_${ymdCompact(day)}_F_0000.csv.zip`;
     const rows = parseCSV(unzipFirst(await nseGet(url)).toString("utf8"));
     if (!rows.length || !("ClsPric" in rows[0])) throw new Error("NSE bhavcopy format not recognised");
-    out = { trade_date: day, opts: {}, futs: {}, und: {} };
+    out = { trade_date: day, opts: {}, futs: {}, und: {}, v2: true };
     for (const r of rows) {
       const sym = (r.TckrSymb || "").trim();
       if (!INDICES[sym]) continue;                                          // only our indices
       if (r.TradDt && r.TradDt.trim() !== day) continue;                    // wrong day = not trusted
       const expiry = (r.FininstrmActlXpryDt || r.XpryDt || "").trim();
       const px = { open: pos(r.OpnPric), high: pos(r.HghPric), low: pos(r.LwPric), close: num(r.ClsPric),
-                   ltp: pos(r.LastPric), prev_close: num(r.PrvsClsgPric), settle: num(r.SttlmPric), oi: num(r.OpnIntrst),
-                   volume: num(r.TtlTradgVol) };
+                   ltp: pos(r.LastPric), prev_close: num(r.PrvsClsgPric), settle: num(r.SttlmPric),
+                   volume: num(r.TtlTradgVol),                                          // already in contracts
+                   oi: num(r.OpnIntrst) != null ? Math.round(num(r.OpnIntrst) / (num(r.NewBrdLotQty) || LOT_SIZES[sym] || 1)) : null };   // quantity -> contracts
       if (r.FinInstrmTp === "IDO") {
         const k = String(num(r.StrkPric)), side = r.OptnTp === "CE" ? "ce" : "pe";
         (((out.opts[sym] ||= {})[expiry] ||= {})[k] ||= {})[side] = px;
@@ -1428,6 +1432,58 @@ app.get("/api/synlevels", wrap(async (req) => {
 }));
 app.get("/option-chart", (req, res) => view(res, "optchart.njk", { indices: Object.keys(INDICES), default: DEFAULT_INDEX, ...commonCtx() }));
 app.get("/api/optcandles", wrap((req) => getOptionCandles(req.query)));
+// MOST ACTIVE CONTRACTS (like NSE's page): one expiry or all expiries, end-of-day or live.
+app.get("/api/mostactive", wrap(async (req) => {
+  const index = INDICES[req.query.index] ? req.query.index : DEFAULT_INDEX, live = req.query.mode === "live";
+  const want = String(req.query.expiry || "all"), now = istNow(), list = [];
+  const add = (expiry, strike, type, x, src) => x && list.push({ expiry, strike: Number(strike), type,
+    open: x.open ?? null, high: x.high ?? null, low: x.low ?? null, close: x.close ?? null, prev_close: x.prev_close ?? null,
+    ltp: x.ltp ?? (live ? x.close : null) ?? null, volume: x.volume ?? null, oi: x.oi ?? null, src });
+  const fromRows = (expiry, rows) => rows.forEach((r) => { add(expiry, r.strike, "CE", r.ce); add(expiry, r.strike, "PE", r.pe); });
+  let source = "", day = null, note = "";
+  if (!live) {
+    day = lastTradingDay(now);
+    // newest day that has data: NSE bhavcopy (every strike, every expiry) or the frozen files
+    let bh = null;
+    for (let i = 0; i < 6 && !bh; i++) {
+      try { if (EOD_SOURCE() === "nse") bh = await within(nseBhavcopy(day), 9000); } catch (e) { if (!(e instanceof NseMissing)) break; }
+      if (!bh) { const has = fs.readdirSync(SNAPSHOT_FOLDER).some((f) => f.startsWith(index + "_") && f.endsWith(`_${day}.json`)); if (has) break;
+                 do day = addDays(day, -1); while (weekdayOf(day) >= 5); }
+    }
+    if (bh) {
+      source = "NSE official bhavcopy";
+      for (const [e, chain] of Object.entries(bh.opts[index] || {})) if (want === "all" || e === want)
+        for (const [k, v] of Object.entries(chain)) { add(e, k, "CE", v.ce); add(e, k, "PE", v.pe); }
+    } else {
+      source = "frozen End of Day files";
+      for (const f of fs.readdirSync(SNAPSHOT_FOLDER).filter((f) => f.startsWith(index + "_") && f.endsWith(`_${day}.json`))) {
+        const e = f.split("_")[1]; if (want !== "all" && e !== want) continue;
+        const sdat = readJSON(path.join(SNAPSHOT_FOLDER, f), null); if (sdat && sdat.rows) fromRows(e, sdat.rows);
+      }
+    }
+  } else if (want !== "all") {
+    const d = await getChain(index, want, true); source = d.source || ""; fromRows(want, d.rows || []);
+  } else {
+    // all expiries live: NSE website gives every contract in one call; otherwise the broker, nearest 4 expiries
+    try {
+      const { list: L } = await nseLiveContracts(index); source = "NSE website";
+      for (const m of L) { if (!/option/i.test(m.instrumentType || "")) continue;
+        add(fromNseDate(m.expiryDate), num(m.strikePrice), /^c/i.test(m.optionType || "") ? "CE" : "PE",
+            { open: pos(m.openPrice), high: pos(m.highPrice), low: pos(m.lowPrice), close: pos(m.lastPrice), ltp: pos(m.lastPrice),
+              prev_close: num(m.prevClose), volume: num(m.numberOfContractsTraded), oi: m._oi }); }
+    } catch (e) {
+      const ex = (await getExpiries(index)).filter((x) => x > now.date || (x === now.date && now.minutes < 930)).slice(0, 4);
+      for (const e2 of ex) { try { const d = await getChain(index, e2, true); source = d.source || source; fromRows(e2, d.rows || []); } catch {} }
+      note = "All expiries = the nearest 4 expiries, strikes near the money (broker data).";
+    }
+  }
+  const top = Math.max(1, Math.min(50, Number(req.query.top) || 10));
+  const rank = (key) => list.filter((c) => c[key] > 0).sort((a, b) => b[key] - a[key]).slice(0, top)
+    .map((c) => { const last = c.ltp ?? c.close, chg = last != null && c.prev_close != null ? last - c.prev_close : null;
+      return { ...c, last, change: chg, pchange: chg != null && c.prev_close ? (chg / c.prev_close) * 100 : null }; });
+  return { index, mode: live ? "live" : "eod", expiry: want, trade_date: day, source, note,
+           underlying: null, by_volume: rank("volume"), by_oi: rank("oi"), contracts: list.length };
+}));
 app.get("/api/candles", wrap((req) => getCandles(String(req.query.symbol || DEFAULT_INDEX), Number(req.query.interval || 5))));
 app.get("/vendor/lightweight-charts.js", (req, res) => res.sendFile(path.join(__dirname, "node_modules", "lightweight-charts", "dist", "lightweight-charts.standalone.production.js")));
 app.get("/api/chain", wrap((req) => getChain(indexOk(req.query.index || DEFAULT_INDEX), expiryOk(req.query.expiry), req.query.live === "1")));

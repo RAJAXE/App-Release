@@ -81,8 +81,8 @@
   th.bepc,td.bepc{text-align:center;background:#f5effc;color:#5b21b6;font-weight:bold}
   td.bepc.mid{background:#ece0fa}
   td.bepc.cross{background:#fde047 !important;color:#713f12 !important;outline:1px solid #eab308}
-  .mawrap{display:flex;flex-wrap:wrap;gap:16px}
-  .mawrap>div{flex:1 1 420px}
+  .mawrap{overflow-x:auto}
+  #ma_exp,#ma_by,#ma_top{padding:3px 6px;font-size:13px}
   .mat{font-size:12px;margin:2px 0 4px;color:#555}
   .matbl{min-width:0 !important;width:100%;font-size:13px}
   .matbl tr{cursor:pointer}
@@ -154,11 +154,12 @@ Synthetic future LOW: if Put High &gt; Call Low → Put side = Strike − (Put H
 Premium BEPs (next to the strike, premiums only): P High Low BEP = (higher High + lower Low) ÷ 2 &nbsp;|&nbsp; P High BEP = (Call High + Put High) ÷ 2 &nbsp;|&nbsp; P Low BEP = (Call Low + Put Low) ÷ 2.</div>
 <!-- ===== MOST ACTIVE CONTRACTS (this expiry): top by Volume and by Open Interest ===== -->
 <div class="allexp" id="mactive">
-  <div class="allhd"><b>MOST ACTIVE CONTRACTS</b> <span id="ma_note" class="note2"></span></div>
-  <div class="mawrap">
-    <div><div class="mat">By Volume (traded today)</div><table class="matbl" id="ma_vol"></table></div>
-    <div><div class="mat">By Open Interest</div><table class="matbl" id="ma_oi"></table></div>
-  </div>
+  <div class="allhd"><b>MOST ACTIVE CONTRACTS</b>
+    &nbsp; Expiry <select id="ma_exp"><option value="same">Same as table</option><option value="all">All expiries</option></select>
+    &nbsp; Rank by <select id="ma_by"><option value="volume">Volume</option><option value="oi">Open Interest</option></select>
+    &nbsp; Show <select id="ma_top"><option>5</option><option selected>10</option><option>20</option></select>
+    <span id="ma_note" class="note2"></span></div>
+  <div class="mawrap"><table class="matbl" id="ma_tbl"></table></div>
 </div>
 {% if mode=='eod' %}
 <div class="allexp" id="allexp">
@@ -313,7 +314,7 @@ async function loadChain(){
 
   // ---- 3 SMALL CARDS ----
   fillCards(d, atm, atmRow);
-  mostActive(d);
+  mostActive();
 
   // ---- CONTROL STRIKE (your method) ----
   // |Call High − Put High| <= limit  AND  |Call Low − Put Low| <= limit
@@ -506,28 +507,46 @@ async function snapAllMissing(){
 // ================= 3 SMALL CARDS =================
 // Card 1: index spot.  Card 2: current-month futures.  Card 3: synthetic future at ATM
 // (ATM strike + ATM call close − ATM put close) and its gap from the real futures price.
-// MOST ACTIVE CONTRACTS: rank every CALL and PUT of this expiry by volume and by open interest.
-// Click a row to jump to that strike in the table.
-const MA_TOP = 5;                                   // how many contracts to show in each list (change here)
-function mostActive(d){
-  const all = [];
-  (d.rows||[]).forEach(r => [["ce","CE"],["pe","PE"]].forEach(([s,t]) => {
-    const x = r[s]||{}; all.push({strike:r.strike, type:t, price:(MODE==="live" && x.ltp!=null ? x.ltp : x.close), chg:(x.close!=null && x.prev_close!=null ? x.close-x.prev_close : null),
-                                  vol:x.volume, oi:x.oi});
-  }));
-  const big = v => v==null ? "-" : v>=1e7 ? (v/1e7).toFixed(2)+" Cr" : v>=1e5 ? (v/1e5).toFixed(2)+" L" : Number(v).toLocaleString("en-IN");
-  const fill = (id, key) => {
-    const list = all.filter(c => c[key]!=null && c[key]>0).sort((a,b) => b[key]-a[key]).slice(0, MA_TOP);
-    const el = document.getElementById(id);
-    if (!list.length){ el.innerHTML = `<tr><td class="manone">Not available from this data source${d.frozen ? " (older frozen files have no volume / OI)" : ""}</td></tr>`; return; }
-    el.innerHTML = `<tr><th>#</th><th>Contract</th><th>Price</th><th>Change</th><th>Volume</th><th>Open Int.</th></tr>` +
-      list.map((c,i) => `<tr onclick="jumpStrike(${c.strike})"><td>${i+1}</td><td class="mac ${c.type}">${c.strike} ${c.type}</td><td>${fmt(c.price)}</td>
-        <td class="${c.chg==null?"":c.chg>=0?"ok":"bad"}">${c.chg==null?"-":(c.chg>=0?"+":"")+fmt(c.chg)}</td>
-        <td${key==="vol"?' class="mak"':""}>${big(c.vol)}</td><td${key==="oi"?' class="mak"':""}>${big(c.oi)}</td></tr>`).join("");
-  };
-  fill("ma_vol","vol"); fill("ma_oi","oi");
-  document.getElementById("ma_note").textContent = `— ${document.getElementById("expiry").value||""} · ${MODE==="live" ? "live" : "frozen end-of-day"} data · strikes shown in the table`;
+// MOST ACTIVE CONTRACTS (like NSE's "Most Active Contracts"): its own expiry list (or all expiries),
+// ranked by volume or open interest. Volume and OI are in CONTRACTS, like NSE. Click a row to jump to the strike.
+function maFillExpiries(){
+  const sel = document.getElementById("ma_exp"), keep = sel.value;
+  const exps = [...document.getElementById("expiry").options].map(o => o.value).filter(Boolean);
+  sel.innerHTML = `<option value="same">Same as table</option><option value="all">All expiries</option>` + exps.map(e => `<option value="${e}">${e}</option>`).join("");
+  sel.value = [...sel.options].some(o => o.value === keep) ? keep : "same";
 }
+let maBusy = false;
+async function mostActive(){
+  if (maBusy) return; maBusy = true;
+  try {
+    maFillExpiries();
+    const pick = document.getElementById("ma_exp").value, exp = pick === "same" ? document.getElementById("expiry").value : pick;
+    const by = document.getElementById("ma_by").value, top = document.getElementById("ma_top").value;
+    const q = new URLSearchParams({ index: document.getElementById("index").value, mode: MODE, expiry: exp, top });
+    const el = document.getElementById("ma_tbl"), note = document.getElementById("ma_note");
+    note.textContent = " loading...";
+    const d = await (await fetch("/api/mostactive?" + q)).json();
+    if (d.error){ note.textContent = " " + d.error; el.innerHTML = ""; return; }
+    const list = by === "oi" ? d.by_oi : d.by_volume;
+    const big = v => v==null ? "-" : v>=1e7 ? (v/1e7).toFixed(2)+" Cr" : v>=1e5 ? (v/1e5).toFixed(2)+" L" : Number(v).toLocaleString("en-IN");
+    const dmy = e => { const [y,m,dd] = e.split("-"); return `${dd}-${["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"][m-1]}-${y}`; };
+    note.textContent = ` — ${exp === "all" ? "all expiries" : dmy(exp)} · ${MODE==="live" ? "live" : "end of day " + (d.trade_date||"")} · ${d.source || "no source"}` + (d.note ? " · " + d.note : "");
+    if (!list.length){ el.innerHTML = `<tr><td class="manone">No volume / open interest data yet for this choice${MODE!=="live" ? " (End of Day files saved before 23-Dec have none; tonight's 9 PM save will)" : ""}.</td></tr>`; return; }
+    const cls = v => v==null ? "" : v>=0 ? "ok" : "bad";
+    el.innerHTML = `<tr><th>#</th><th>Expiry</th><th>Type</th><th>Strike</th><th>Open</th><th>High</th><th>Low</th><th>Close</th><th>Prev. Close</th><th>LTP</th><th>Change</th><th>%Change</th><th>Volume (contracts)</th><th>Open Int. (contracts)</th></tr>` +
+      list.map((c,i) => `<tr onclick="maJump('${c.expiry}',${c.strike})"><td>${i+1}</td><td>${dmy(c.expiry)}</td><td class="mac ${c.type}">${c.type}</td><td><b>${fmt(c.strike)}</b></td>
+        <td>${fmt(c.open)}</td><td>${fmt(c.high)}</td><td>${fmt(c.low)}</td><td>${fmt(c.close)}</td><td>${fmt(c.prev_close)}</td><td><b>${fmt(c.last)}</b></td>
+        <td class="${cls(c.change)}">${c.change==null?"-":(c.change>=0?"+":"")+fmt(c.change)}</td><td class="${cls(c.pchange)}">${c.pchange==null?"-":(c.pchange>=0?"+":"")+c.pchange.toFixed(2)}</td>
+        <td${by==="volume"?' class="mak"':""}>${big(c.volume)}</td><td${by==="oi"?' class="mak"':""}>${big(c.oi)}</td></tr>`).join("");
+  } catch (e) { document.getElementById("ma_note").textContent = " could not load"; }
+  finally { maBusy = false; }
+}
+function maJump(e, k){
+  const sel = document.getElementById("expiry");
+  if (sel.value !== e && [...sel.options].some(o => o.value === e)){ sel.value = e; sel.dispatchEvent(new Event("change")); setTimeout(() => jumpStrike(k), 2500); }
+  else jumpStrike(k);
+}
+["ma_exp","ma_by","ma_top"].forEach(id => document.getElementById(id).addEventListener("change", mostActive));
 function jumpStrike(k){
   const td = [...document.querySelectorAll("td.strike")].find(t => parseFloat(t.textContent) === k);
   if (!td) return;
