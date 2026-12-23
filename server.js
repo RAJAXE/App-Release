@@ -1481,7 +1481,7 @@ app.get("/api/mostactive", wrap(async (req) => {
   const rank = (key) => list.filter((c) => c[key] > 0).sort((a, b) => b[key] - a[key]).slice(0, top)
     .map((c) => { const last = c.ltp ?? c.close, chg = last != null && c.prev_close != null ? last - c.prev_close : null;
       return { ...c, last, change: chg, pchange: chg != null && c.prev_close ? (chg / c.prev_close) * 100 : null }; });
-  return { index, mode: live ? "live" : "eod", expiry: want, trade_date: day, source, note,
+  return { index, mode: live ? "live" : "eod", expiry: want, trade_date: day, source, note, lot: LOT_SIZES[index] || 1,
            underlying: null, by_volume: rank("volume"), by_oi: rank("oi"), contracts: list.length };
 }));
 app.get("/api/candles", wrap((req) => getCandles(String(req.query.symbol || DEFAULT_INDEX), Number(req.query.interval || 5))));

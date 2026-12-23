@@ -43,6 +43,7 @@ Six tabs: **End of Day** (frozen NSE official closes), **Live Market**, **Strate
   volume and by open interest, with price and change; click a row to jump to that strike. Volume / OI come from
   the broker, the NSE bhavcopy or the NSE website (frozen files saved before this update have none).
   Change the list length with `MA_TOP` in `views/index.njk`.
+* **What are the sellers doing? (guess)** (End of Day tab): from the 5 most active contracts it builds the strategies they fit (short / long iron condor or butterfly, short strangle, put / call ratio spreads) and draws each payoff at expiry with net credit, max profit / loss and break-evens.
 * **All expiries**: the expiry list shows every expiry the broker offers (plus older frozen ones, marked
   *expired*). After 9 PM IST the server freezes the EOD data of **every available expiry** by itself
   (setting `FREEZE_INDICES`, default NIFTY; `MAX_FREEZE_EXPIRIES` 0 = all). It takes a few minutes because

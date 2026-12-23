@@ -82,6 +82,13 @@
   td.bepc.mid{background:#ece0fa}
   td.bepc.cross{background:#fde047 !important;color:#713f12 !important;outline:1px solid #eab308}
   .mawrap{overflow-x:auto}
+  .plcards{display:grid;grid-template-columns:repeat(auto-fill,minmax(480px,1fr));gap:12px}
+  .plcard{background:#2b3139;border:1px solid #3a414b;border-radius:8px;padding:10px 12px}
+  .plname{font-weight:bold;color:#fcd535;margin-bottom:4px}
+  .pllegs{font-size:13px;line-height:1.6;margin-bottom:6px}
+  .plcard canvas{width:100%;height:auto;background:#161a1e;border-radius:6px;display:block}
+  .plstats{font-size:12px;margin-top:6px;line-height:1.6}
+  .plwhy{font-size:12px;color:#929aa5;margin-top:4px}
   #ma_exp,#ma_by,#ma_top{padding:3px 6px;font-size:13px}
   .mat{font-size:12px;margin:2px 0 4px;color:#555}
   .matbl{min-width:0 !important;width:100%;font-size:13px}
@@ -162,6 +169,13 @@ Premium BEPs (next to the strike, premiums only): P High Low BEP = (higher High 
   <div class="mawrap"><table class="matbl" id="ma_tbl"></table></div>
 </div>
 {% if mode=='eod' %}
+<!-- ===== SELLERS' PLAN (GUESS): strategies that fit the 5 most active contracts, with payoff graphs ===== -->
+<div class="allexp" id="plans">
+  <div class="allhd"><b>WHAT ARE THE SELLERS DOING? (GUESS)</b> <span id="pl_note" class="note2"></span></div>
+  <div class="note2" style="margin:2px 0 8px">Built from the 5 most active contracts (by volume) of the table's expiry, using official closing prices, 1 lot.
+   Volume does not show who bought and who sold, so these are possible readings, not facts and not trading advice.</div>
+  <div id="pl_cards" class="plcards"></div>
+</div>
 <div class="allexp" id="allexp">
   <div class="allhd"><b>ALL EXPIRIES</b> <span id="allday"></span> <span id="allfreeze" class="note2"></span></div>
   <div class="allwrap"><table id="alltbl"><thead><tr>
@@ -314,7 +328,9 @@ async function loadChain(){
 
   // ---- 3 SMALL CARDS ----
   fillCards(d, atm, atmRow);
+  window.LASTSPOT = d.spot;
   mostActive();
+  if (MODE === "eod") sellerPlans();
 
   // ---- CONTROL STRIKE (your method) ----
   // |Call High − Put High| <= limit  AND  |Call Low − Put Low| <= limit
@@ -547,6 +563,90 @@ function maJump(e, k){
   else jumpStrike(k);
 }
 ["ma_exp","ma_by","ma_top"].forEach(id => document.getElementById(id).addEventListener("change", mostActive));
+// ---------------------------------------------------------------------------------
+// SELLERS' PLAN (GUESS): from the 5 most active contracts build the strategies they fit best
+// and draw each one's payoff at expiry. Change PLAN_TOP to use more / fewer contracts.
+// ---------------------------------------------------------------------------------
+const PLAN_TOP = 5;
+async function sellerPlans(){
+  const box = document.getElementById("pl_cards"), note = document.getElementById("pl_note"); if (!box) return;
+  const exp = document.getElementById("expiry").value, spot = window.LASTSPOT;
+  let d;
+  try { d = await (await fetch("/api/mostactive?" + new URLSearchParams({ index: document.getElementById("index").value, mode: "eod", expiry: exp, top: PLAN_TOP }))).json(); }
+  catch { note.textContent = " could not load"; return; }
+  const top = (d.by_volume || []).filter(c => c.close != null);
+  note.textContent = top.length ? ` — ${exp} · spot ${fmt(spot)} · top ${top.length}: ` + top.map(c => `${c.strike} ${c.type}`).join(", ") : "";
+  if (top.length < 2 || !spot){ box.innerHTML = `<div class="manone">Needs volume data for this expiry (End of Day files saved from 23-Dec onward have it).</div>`; return; }
+  const lot = d.lot || 65, px = c => c.close;
+  const CE = top.filter(c => c.type === "CE").sort((a,b) => a.strike - b.strike), PE = top.filter(c => c.type === "PE").sort((a,b) => a.strike - b.strike);
+  const near = l => l.length ? l.reduce((a,b) => Math.abs(b.strike - spot) < Math.abs(a.strike - spot) ? b : a) : null;
+  const nC = near(CE), nP = near(PE);
+  const fC = CE.filter(c => nC && c.strike > nC.strike).at(-1), fP = PE.filter(c => nP && c.strike < nP.strike)[0];
+  const L = (side, c, qty = 1) => ({ side, type: c.type, strike: c.strike, price: px(c), qty });
+  const plans = [];
+  if (nC && nP) {
+    const straddle = nC.strike === nP.strike;
+    if (fC && fP) {
+      plans.push({ name: straddle ? "Short Iron Butterfly (sellers' pin bet)" : "Short Iron Condor (sellers' range bet)", why: `Sell the busy near strikes ${nC.strike} CE and ${nP.strike} PE, buy the far ${fC.strike} CE and ${fP.strike} PE as protection. Sellers expect NIFTY to stay inside a range.`,
+        legs: [L("SELL", nC), L("SELL", nP), L("BUY", fC), L("BUY", fP)] });
+      plans.push({ name: straddle ? "Long Iron Butterfly (the other side: big-move bet)" : "Long Iron Condor (the other side: big-move bet)", why: `The opposite reading: buy ${nC.strike} CE and ${nP.strike} PE, sell ${fC.strike} CE and ${fP.strike} PE. Wins if NIFTY moves far either way.`,
+        legs: [L("BUY", nC), L("BUY", nP), L("SELL", fC), L("SELL", fP)] });
+    } else {
+      plans.push({ name: straddle ? "Short Straddle" : "Short Strangle", why: `Sell ${nC.strike} CE and ${nP.strike} PE with no protection. Sellers expect a quiet market; risk is open on both sides.`,
+        legs: [L("SELL", nC), L("SELL", nP)] });
+    }
+  }
+  if (PE.length >= 2) {                     // put ratio: buy the higher put, sell 2 of a lower put
+    const hi = PE.at(-1), lo = PE.filter(c => c.strike < hi.strike).at(-1);
+    plans.push({ name: "Put Ratio Spread (1 : 2)", why: `Buy 1 × ${hi.strike} PE, sell 2 × ${lo.strike} PE. Sellers expect a mild fall that stops near ${lo.strike}; a big crash hurts.`,
+      legs: [L("BUY", hi), L("SELL", lo, 2)] });
+  }
+  if (CE.length >= 2) {                     // call ratio: buy the lower call, sell 2 of a higher call
+    const lo = CE[0], hi = CE.filter(c => c.strike > lo.strike)[0];
+    plans.push({ name: "Call Ratio Spread (1 : 2)", why: `Buy 1 × ${lo.strike} CE, sell 2 × ${hi.strike} CE. Sellers expect a mild rise that stops near ${hi.strike}; a big rally hurts.`,
+      legs: [L("BUY", lo), L("SELL", hi, 2)] });
+  }
+  box.innerHTML = plans.slice(0, 4).map((p, i) => `<div class="plcard"><div class="plname">${p.name}</div>
+    <div class="pllegs">${p.legs.map(l => `<span class="${l.side==="SELL"?"bad":"ok"}">${l.side}</span> ${l.qty>1?l.qty+" × ":""}${l.strike} ${l.type} @ ${fmt(l.price)}`).join("<br>")}</div>
+    <canvas id="plc${i}" width="460" height="220"></canvas><div class="plstats" id="pls${i}"></div><div class="plwhy">${p.why}</div></div>`).join("");
+  plans.slice(0, 4).forEach((p, i) => drawPlan(p, spot, lot, i));
+}
+function planPnL(p, S, lot){
+  return p.legs.reduce((t, l) => { const v = l.type === "CE" ? Math.max(S - l.strike, 0) : Math.max(l.strike - S, 0);
+    return t + (l.side === "SELL" ? (l.price - v) : (v - l.price)) * l.qty; }, 0) * lot;
+}
+function drawPlan(p, spot, lot, i){
+  const cv = document.getElementById("plc" + i), g = cv.getContext("2d"), W = cv.width, H = cv.height, Lm = 52, Rm = 10, T = 12, B = 26;
+  const ks = p.legs.map(l => l.strike), lo = Math.min(spot, ...ks) - 400, hi = Math.max(spot, ...ks) + 400, step = 5;
+  const pts = []; for (let S = lo; S <= hi; S += step) pts.push([S, planPnL(p, S, lot)]);
+  const ys = pts.map(q => q[1]), mx = Math.max(...ys, 0), mn = Math.min(...ys, 0), pad = (mx - mn) * 0.08 || 1;
+  const X = S => Lm + (S - lo) / (hi - lo) * (W - Lm - Rm), Y = v => T + (mx + pad - v) / (mx - mn + 2 * pad) * (H - T - B);
+  g.clearRect(0, 0, W, H); g.font = "10px Arial";
+  g.strokeStyle = "#2b3139"; g.fillStyle = "#929aa5";
+  for (let k = 0; k <= 4; k++){ const v = mn - pad + (mx - mn + 2*pad) * k / 4, y = Y(v); g.beginPath(); g.moveTo(Lm, y); g.lineTo(W - Rm, y); g.stroke(); g.fillText(Math.round(v).toLocaleString("en-IN"), 2, y + 3); }
+  for (let k = 0; k <= 4; k++){ const S = lo + (hi - lo) * k / 4; g.fillText(Math.round(S), Math.min(X(S) - 14, W - 32), H - 8); }
+  for (let j = 1; j < pts.length; j++){            // green above zero, red below
+    const [a, va] = pts[j-1], [b, vb] = pts[j];
+    g.strokeStyle = (va + vb) / 2 >= 0 ? "#0ecb81" : "#f6465d"; g.lineWidth = 2;
+    g.beginPath(); g.moveTo(X(a), Y(va)); g.lineTo(X(b), Y(vb)); g.stroke();
+  }
+  g.strokeStyle = "#707a8a"; g.lineWidth = 1; g.beginPath(); g.moveTo(Lm, Y(0)); g.lineTo(W - Rm, Y(0)); g.stroke();
+  g.strokeStyle = "#fcd535"; g.setLineDash([4, 3]); g.beginPath(); g.moveTo(X(spot), T); g.lineTo(X(spot), H - B); g.stroke(); g.setLineDash([]);
+  g.fillStyle = "#fcd535"; g.fillText("spot " + Math.round(spot), X(spot) + 3, T + 9);
+  // break-evens, max profit / loss
+  const be = []; for (let j = 1; j < pts.length; j++) if ((pts[j-1][1] < 0) !== (pts[j][1] < 0)) {
+    const [a, va] = pts[j-1], [b, vb] = pts[j]; be.push(a + (0 - va) * (b - a) / (vb - va)); }
+  g.fillStyle = "#b67cff"; be.forEach(x => { g.beginPath(); g.arc(X(x), Y(0), 3.5, 0, 7); g.fill(); });
+  const net = p.legs.reduce((t, l) => t + (l.side === "SELL" ? 1 : -1) * l.price * l.qty, 0);
+  const edge = (S) => planPnL(p, S, lot), openUp = edge(hi + 1000) < edge(hi) - 1, openDn = edge(lo - 1000) < edge(lo) - 1;
+  const best = Math.max(...ys), worst = Math.min(...ys);
+  document.getElementById("pls" + i).innerHTML =
+    `${net >= 0 ? "Net credit" : "Net debit"} <b>${fmt(Math.abs(net))}</b> (₹${Math.round(Math.abs(net) * lot).toLocaleString("en-IN")}) · ` +
+    `Max profit <b class="ok">₹${Math.round(best).toLocaleString("en-IN")}${(edge(hi + 1000) > best + 1 || edge(lo - 1000) > best + 1) ? "+" : ""}</b> · ` +
+    `Max loss <b class="bad">${openUp || openDn ? "unlimited" : "₹" + Math.round(-worst).toLocaleString("en-IN")}</b><br>` +
+    `Break-even ${be.length ? be.map(x => Math.round(x)).join(" / ") : "-"}`;
+}
+
 function jumpStrike(k){
   const td = [...document.querySelectorAll("td.strike")].find(t => parseFloat(t.textContent) === k);
   if (!td) return;
